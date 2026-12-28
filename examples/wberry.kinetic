@@ -1,0 +1,346 @@
+{
+  "version": 1,
+  "width": 1920,
+  "height": 1080,
+  "fps": 24,
+  "scenes": [
+    {
+      "name": "Wberry",
+      "frames": 44,
+      "layers": [
+        {
+          "name": "strwb \u00b7 Bones",
+          "geometry": false,
+          "visible": true,
+          "locked": false,
+          "gate": 5,
+          "keys": {
+            "1": {
+              "rig": {
+                "bones": [
+                  {
+                    "id": 20,
+                    "name": "Bone_20",
+                    "parent": 19,
+                    "child": 82,
+                    "head": {
+                      "x": 958.4502,
+                      "y": 149.44649
+                    },
+                    "tail": {
+                      "x": 958.3153,
+                      "y": 372.65366
+                    },
+                    "limits": null,
+                    "slide_x": {
+                      "min": -10000.0,
+                      "max": 10000.0
+                    },
+                    "slide_y": {
+                      "min": -10000.0,
+                      "max": 10000.0
+                    },
+                    "color": [
+                      47,
+                      182,
+                      124
+                    ]
+                  },
+                  {
+                    "id": 83,
+                    "name": "Bone_20_83",
+                    "parent": 82,
+                    "child": 21,
+                    "head": {
+                      "x": 958.3153,
+                      "y": 372.65366
+                    },
+                    "tail": {
+                      "x": 958.1805,
+                      "y": 595.86084
+                    },
+                    "limits": null,
+                    "slide_x": null,
+                    "slide_y": null,
+                    "color": [
+                      83,
+                      188,
+                      170
+                    ]
+                  },
+                  {
+                    "id": 22,
+                    "name": "Bone_22",
+                    "parent": 21,
+                    "child": 23,
+                    "head": {
+                      "x": 958.1805,
+                      "y": 595.86084
+                    },
+                    "tail": {
+                      "x": 773.13654,
+                      "y": 699.4096
+                    },
+                    "limits": null,
+                    "slide_x": null,
+                    "slide_y": null,
+                    "color": [
+                      0,
+                      249,
+                      255
+                    ]
+                  },
+                  {
+                    "id": 28,
+                    "name": "Bone_28",
+                    "parent": 21,
+                    "child": 29,
+                    "head": {
+                      "x": 958.1805,
+                      "y": 595.86084
+                    },
+                    "tail": {
+                      "x": 1109.8893,
+                      "y": 751.2177
+                    },
+                    "limits": null,
+                    "slide_x": null,
+                    "slide_y": null,
+                    "color": [
+                      83,
+                      188,
+                      170
+                    ]
+                  },
+                  {
+                    "id": 24,
+                    "name": "Bone_24",
+                    "parent": 23,
+                    "child": 25,
+                    "head": {
+                      "x": 773.13654,
+                      "y": 699.4096
+                    },
+                    "tail": {
+                      "x": 838.893,
+                      "y": 908.6347
+                    },
+                    "limits": null,
+                    "slide_x": null,
+                    "slide_y": null,
+                    "color": [
+                      255,
+                      0,
+                      229
+                    ]
+                  },
+                  {
+                    "id": 30,
+                    "name": "Bone_30",
+                    "parent": 29,
+                    "child": 31,
+                    "head": {
+                      "x": 1109.8893,
+                      "y": 751.2177
+                    },
+                    "tail": {
+                      "x": 1022.2141,
+                      "y": 924.5756
+                    },
+                    "limits": null,
+                    "slide_x": null,
+                    "slide_y": null,
+                    "color": [
+                      153,
+                      255,
+                      0
+                    ]
+                  }
+                ],
+                "angle_links": [
+                  {
+                    "id": 51,
+                    "name": "",
+                    "enabled": true,
+                    "joint": 21,
+                    "first": 28,
+                    "second": 22,
+                    "rest_angle": 1.8341382,
+                    "stiffness": 1.0
+                  }
+                ]
+              },
+              "pose": [
+                {
+                  "bone": 20,
+                  "angle": -5.8130455
+                },
+                {
+                  "bone": 83,
+                  "angle": -2.354636
+                },
+                {
+                  "bone": 22,
+                  "angle": 0.92516184
+                },
+                {
+                  "bone": 28,
+                  "angle": 0.92516184
+                },
+                {
+                  "bone": 24,
+                  "angle": 0.35273066
+                },
+                {
+                  "bone": 30,
+                  "angle": -3.302703
+                }
+              ],
+              "tween": false
+            }
+          },
+          "controls": {
+            "1": {
+              "items": [
+                {
+                  "joint": 19,
+                  "pos": {
+                    "x": 1356.2694,
+                    "y": 381.65262
+                  },
+                  "scale": 3.22,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    255,
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "joint": 23,
+                  "pos": {
+                    "x": 715.827,
+                    "y": 590.3543
+                  },
+                  "scale": 3.8,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    0,
+                    255,
+                    255
+                  ]
+                },
+                {
+                  "joint": 25,
+                  "pos": {
+                    "x": 676.99164,
+                    "y": 806.8924
+                  },
+                  "scale": 3.76,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    255,
+                    0,
+                    255
+                  ]
+                },
+                {
+                  "joint": 31,
+                  "pos": {
+                    "x": 1152.3694,
+                    "y": 884.03253
+                  },
+                  "scale": 3.43,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    0,
+                    255,
+                    0
+                  ]
+                }
+              ],
+              "tween": true
+            },
+            "30": {
+              "items": [
+                {
+                  "joint": 19,
+                  "pos": {
+                    "x": 736.4472,
+                    "y": 279.75742
+                  },
+                  "scale": 3.22,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    255,
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "joint": 23,
+                  "pos": {
+                    "x": 910.0104,
+                    "y": 790.542
+                  },
+                  "scale": 3.8,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    0,
+                    255,
+                    255
+                  ]
+                },
+                {
+                  "joint": 25,
+                  "pos": {
+                    "x": 1055.4039,
+                    "y": 930.2395
+                  },
+                  "scale": 3.76,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    255,
+                    0,
+                    255
+                  ]
+                },
+                {
+                  "joint": 31,
+                  "pos": {
+                    "x": 1419.7865,
+                    "y": 712.67914
+                  },
+                  "scale": 3.43,
+                  "rotation": 0.0,
+                  "orient": true,
+                  "strength": 1.0,
+                  "color": [
+                    0,
+                    255,
+                    0
+                  ]
+                }
+              ],
+              "tween": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

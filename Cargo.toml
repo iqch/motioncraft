@@ -1,0 +1,28 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[package]
+name = "motioncraft"
+version = "0.1.0"
+edition = "2024"
+default-run = "MotionCraft"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "MotionCraft"
+path = "src/main.rs"
+
+[dependencies]
+kinetic-core = { path = "core" }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts","glow","x11","wayland"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+rfd = "0.15"
+serde_json = "1"
+tempfile = "3"
+
+[profile.dev]
+debug = 1
+incremental = true
+[profile.dev.package.kinetic-core]
+opt-level = 1
