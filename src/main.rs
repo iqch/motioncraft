@@ -3,6 +3,7 @@ use eframe::egui::{self,Color32 as C,Pos2,Rect,Sense,Stroke,Ui,pos2,vec2};
 use kinetic_core::{self as kc,Document,Scene,Layer,Playback,Vec2 as V};
 use std::{path::PathBuf,time::Instant,io::Write};
 mod stage;
+mod sdf;
 mod recents;
 mod native_tool;
 mod numeric_drag;
@@ -22,13 +23,24 @@ fn main()->eframe::Result<()> {
     let icon=image::load_from_memory(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", env!("MOTIONCRAFT_ICON")))).expect("embedded application icon").into_rgba8();
     let (width,height)=icon.dimensions();
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_icon(egui::IconData{rgba:icon.into_raw(),width,height}).with_inner_size([1350.,850.]).with_min_inner_size([880.,610.]),..Default::default()};
-    eframe::run_native("MotionCraft",options,Box::new(|cc|{theme::restyle(&cc.egui_ctx,T);Ok(Box::new(Editor{recents:recents::load(),..Default::default()}))}))
+    eframe::run_native("MotionCraft",options,Box::new(|cc|{theme::restyle(&cc.egui_ctx,T);egui_extras::install_image_loaders(&cc.egui_ctx); 
+        let mut editor=Editor{recents:recents::load(),..Default::default()};
+        let requested=std::env::args_os().skip(1)
+            .find(|arg|!arg.is_empty() && !arg.to_string_lossy().starts_with('-'))
+            .map(PathBuf::from);
+        if let Some(path)=requested.or_else(||editor.recents.first().filter(|p|p.is_file()).cloned()) {
+            let path=std::path::absolute(&path).unwrap_or(path);
+            editor.load(std::fs::read_to_string(&path),Some(path));
+        }
+        Ok(Box::new(editor))
+    }))
 }
 #[derive(Clone,Copy,PartialEq)]
 enum Pick {Bone(u64),Joint(u64),Fx(u64)}
 enum Pending { Quit, New, Open(PathBuf), Demo }
 #[derive(Default)]
 struct Editor {
+    sdf_cache:Vec<Option<sdf::Preview>>,
     video:video::VideoExport,
     recents:Vec<PathBuf>,
     pending:Option<Pending>,allow_close:bool,save_error:Option<String>,
@@ -36,18 +48,21 @@ struct Editor {
     native:native_tool::Native,
     doc:Document,path:Option<PathBuf>,dirty:bool,status:String,
     scene:usize,layer:usize,fx:bool,frame:u32,playing:Option<Instant>,cache:Vec<Playback>,
+    fx_menu:Option<(usize,usize,u32,u64)>, pin_pick:Option<(usize,usize,u32,u64)>,
+    bone_menu:Option<(usize,usize,u32,u64)>, mirror_pick:Option<(usize,usize,u32,u64)>,
     rest:bool,draw:bool,start:Option<(u64,V)>,pick:Option<Pick>,selected_bones:Vec<u64>,drag:Option<stage::Drag>,
     timeline_keys:Vec<(usize,bool,u32)>, timeline_drag:Option<(u32,i32)>,
     once:bool,grid_width:f32,scroll:f32,cell:f32,row_offset:usize,undo:Vec<Document>,redo:Vec<Document>,group:bool,zoom:f32,pan:egui::Vec2,
 }
 impl Editor {
     fn reset_selection(&mut self) {
-        self.timeline_keys.clear();self.timeline_drag=None;
+        self.timeline_keys.clear();self.timeline_drag=None;self.bone_menu=None;self.mirror_pick=None;self.fx_menu=None;self.pin_pick=None;
         self.native=Default::default();
         self.pick=None;self.selected_bones.clear();self.start=None;self.drag=None;self.draw=false;self.playing=None;
     }
     fn bone_tool(&mut self) {
         let scene=&mut self.doc.scenes[self.scene];
+        if scene.layers[self.layer].sdf.is_some(){self.status="Select a source geometry layer to add bones".into();return}
         if scene.layers[self.layer].geometry {
             if scene.layers[self.layer].locked || !scene.layers[self.layer].visible {
                 self.status="Show and unlock the geometry layer first".into();
@@ -70,7 +85,7 @@ impl Editor {
             let mut save_as=false;
             let mut cancel=ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
             let name=self.path.as_ref().and_then(|p|p.file_name()).and_then(|s|s.to_str()).unwrap_or("Untitled");
-            egui::Modal::new(egui::Id::new("kc_save_changes")).show(ctx,|ui|{
+            egui::Modal::new(egui::Id::unique("kc_save_changes")).show(ctx,|ui|{
                 ui.set_width(380.);
                 ui.heading("Unsaved changes");
                 ui.label(format!("Save changes to {name} before closing?"));
@@ -121,9 +136,13 @@ impl Editor {
     }
     fn load(&mut self,data:Result<String,std::io::Error>,path:Option<PathBuf>) {
         match data.map_err(|e|e.to_string()).and_then(|s|serde_json::from_str::<Document>(&s).map_err(|e|e.to_string())) {
-            Ok(doc) if doc.valid()=>{
+            Ok(mut doc) if doc.valid()=>{
+                kc::curves::upgrade_pins(&mut doc);
+                let mut renamed=false;
+                for scene in &mut doc.scenes {renamed |= scene.unique_bone_names();renamed |= scene.unique_curve_names();}
                 *self=Self{doc,path,recents:std::mem::take(&mut self.recents),frame:1,zoom:1.,..Default::default()};
                 self.remember_file();
+                self.dirty=renamed;
             }
             Ok(_)=>self.status="Invalid scene, skeleton or format version".into(),
             Err(e)=>self.status=e,
@@ -258,9 +277,19 @@ impl eframe::App for Editor {
             if buttons::tool(ui,Icon::Bone,self.draw,"Bone tool (B)").clicked(){self.bone_tool();}
             if buttons::tool(ui,Icon::Nurbs,self.native.build,"Build NURBS (N)").clicked(){self.activate_native(true);}
             if buttons::tool(ui,Icon::NurbsEdit,self.native.edit,"Edit NURBS (Shift+N)").clicked(){self.activate_native(false);}
+            let (rect,response)=ui.allocate_exact_size(vec2(theme::TOOL_BUTTON,theme::TOOL_BUTTON),Sense::click());
+            if response.hovered(){ui.painter().rect_filled(rect,T.rc(),T.header);}
+            egui::Image::new(egui::include_image!("../assets/icons/sdf.svg")).fit_to_exact_size(vec2(theme::TOOL_ICON,theme::TOOL_ICON)).tint(if response.hovered(){T.icon_hot}else{T.icon}).paint_at(ui,Rect::from_center_size(rect.center(),vec2(theme::TOOL_ICON,theme::TOOL_ICON)));
+            if response.on_hover_text("Создать SDF · Create SDF from selected NURBS").clicked(){self.create_sdf();}
             ui.separator();
             if buttons::tool(ui,Icon::Zoom,false,"Fit in Window").clicked(){self.zoom=1.;self.pan=egui::Vec2::ZERO;}
         });
+        // Resolve pinned targets before Properties samples the current pose.
+        if !self.rest {
+            let layers=&self.doc.scenes[self.scene].layers;
+            self.cache.resize_with(layers.len(),Playback::default);
+            kc::curves::advance_pins(layers,&mut self.cache,self.frame,self.doc.fps);
+        }
         let properties_before=self.doc.clone();
         let properties_max=(ui.available_width()-360.).clamp(255.,720.);
         egui::Panel::right("properties").default_size(350.).size_range(255.0..=properties_max).show(ui,|ui|{
@@ -268,9 +297,9 @@ impl eframe::App for Editor {
             ui.separator();
             egui::ScrollArea::vertical().show(ui,|ui|self.properties(ui));
         });
-        {for (layer,old) in self.doc.scenes[self.scene].layers.iter_mut().zip(&properties_before.scenes[self.scene].layers){layer.finish_user_edit(old,self.frame,self.rest);}}
+        for (layer,old) in self.doc.scenes[self.scene].layers.iter_mut().zip(&properties_before.scenes[self.scene].layers){layer.finish_user_edit(old,self.frame,self.rest);}
         // Keep the divider independent of the minimum size requested by timeline widgets.
-        let height_id=egui::Id::new("kc_timeline_height");
+        let height_id=egui::Id::unique("kc_timeline_height");
         let max_height=(ui.available_height()-100.).max(1.);
         let min_height=246_f32.min(max_height);
         let requested=ctx.data(|d|d.get_temp::<f32>(height_id)).unwrap_or(280.);
@@ -287,7 +316,7 @@ impl eframe::App for Editor {
                 ctx.data_mut(|d|d.insert_temp(height_id,next));
                 ctx.request_repaint();
             }
-            let id=egui::Id::new("kc_motion_tab");
+            let id=egui::Id::unique("kc_motion_tab");
             let mut motion=ctx.data(|d|d.get_temp::<bool>(id)).unwrap_or(false);
             ui.horizontal(|ui|{ui.selectable_value(&mut motion,false,"Timeline");ui.selectable_value(&mut motion,true,"Motion Editor");});
             ctx.data_mut(|d|d.insert_temp(id,motion));
@@ -301,7 +330,8 @@ impl eframe::App for Editor {
         if before!=self.doc {self.cache.clear();}
         let stage_before=self.doc.clone();
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(T.pasteboard)).show(ui,|ui|self.stage(ui));
-        {for (layer,old) in self.doc.scenes[self.scene].layers.iter_mut().zip(&stage_before.scenes[self.scene].layers){layer.finish_user_edit(old,self.frame,self.rest);}}
+        for (layer,old) in self.doc.scenes[self.scene].layers.iter_mut().zip(&stage_before.scenes[self.scene].layers){layer.finish_user_edit(old,self.frame,self.rest);}
+        if before!=self.doc {self.doc.scenes[self.scene].unique_bone_names();self.doc.scenes[self.scene].unique_curve_names();}
         let down=ctx.input(|i|i.pointer.primary_down());
         if before!=self.doc {
             if !self.group {

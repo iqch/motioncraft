@@ -5,9 +5,13 @@ use crate::numeric_drag::DragValue;
 #[derive(Default)]
 pub(super) struct Native {
     pub build:bool,pub edit:bool, parameter:f64,draft:Vec<ControlPoint>,closed:bool,
-    ids:Vec<u64>,cv:Option<usize>,drag:Option<(Option<usize>,bool)>,
-    owner:Option<(usize,usize,u32)>,
-    bind_mode:bool, paint_mode:bool, brush:u8, radius:f32, strength:f32, box_start:Option<Pos2>, bind_bone:Option<u64>, bind_cv:usize, inner:Option<u64>, outer:Option<u64>,
+    pub(super) ids:Vec<u64>,cv:Option<usize>,drag:Option<(Option<usize>,bool)>,
+    pub(super) owner:Option<(usize,usize,u32)>,
+    pub(super) bind_mode:bool, paint_mode:bool, brush:u8, radius:f32, strength:f32, box_start:Option<Pos2>, bind_bone:Option<u64>, bind_cv:usize, inner:Option<u64>, outer:Option<u64>,
+}
+fn reserved_id(layers:&[Layer],index:usize)->u64 {
+    layers.iter().filter_map(|l|l.sdf.as_ref()).flat_map(|s|&s.members)
+        .filter(|m|m.layer==index).map(|m|m.curve).max().unwrap_or(0)
 }
 fn cp(p:V,w:f64)->ControlPoint {ControlPoint::new(Point::new(p.x as f64,p.y as f64),w)}
 fn paint(p:&egui::Painter,pts:Vec<Pos2>,c:&Curve,z:f32,selected:bool) {
@@ -44,9 +48,10 @@ impl Editor {
         }
         let path=NurbsPath::from_controls(n.draft.clone()).and_then(|v|v.with_periodic(n.closed && n.draft.len()>2))
             .map_err(|_|"Cannot finish the curve. Cancel to edit it.")?;
+        let reserved=reserved_id(&self.doc.scenes[self.scene].layers,self.layer);
         let l=&mut self.doc.scenes[self.scene].layers[self.layer];
         if !l.geometry || l.locked {return Err("Cancel and unlock the geometry layer.")}
-        let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0)+1;
+        let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
         let Some((_,k))=l.keys.range_mut(..=self.frame).next_back() else{return Err("Missing geometry span")};
         k.curves.push(Curve{id,name:format!("NURBS {id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
         Ok(())
@@ -54,9 +59,9 @@ impl Editor {
 
     pub(super) fn activate_native(&mut self,build:bool) {
         let layers=&self.doc.scenes[self.scene].layers;
-        if !layers[self.layer].geometry || layers[self.layer].locked || !layers[self.layer].visible {
-            let Some(i)=layers.iter().position(|l|l.geometry && l.visible && !l.locked && l.bone_track==Some(self.layer))
-                .or_else(||layers.iter().position(|l|l.geometry && l.visible && !l.locked)) else {self.status="Add or unlock a geometry layer".into();return};
+        if layers[self.layer].sdf.is_some() || !layers[self.layer].geometry || layers[self.layer].locked || !layers[self.layer].visible {
+            let Some(i)=layers.iter().position(|l|l.geometry && l.sdf.is_none() && l.visible && !l.locked && l.bone_track==Some(self.layer))
+                .or_else(||layers.iter().position(|l|l.geometry && l.sdf.is_none() && l.visible && !l.locked)) else {self.status="Add or unlock a geometry layer".into();return};
             self.layer=i;
         }
         self.reset_selection();self.fx=false;self.rest=true;
@@ -77,19 +82,32 @@ impl Editor {
         }
         for c in &k.curves {
             if ui.selectable_label(n.ids.contains(&c.id),&c.name).clicked(){
-                n.ids=vec![c.id];n.cv=None;n.edit=true;self.rest=true;
+                if ui.input(|i|i.modifiers.shift) {
+                    if n.ids.contains(&c.id) {n.ids.retain(|&id|id!=c.id);}else{n.ids.push(c.id);}
+                }else{n.ids=vec![c.id];}
+                n.owner=Some((self.scene,self.layer,self.frame));
+                n.cv=None;n.edit=true;self.rest=true;
             }
         }
         let Some(&id)=n.ids.last() else{ui.label("N  Build    •    Shift+N  Edit");return};
         let region_curves:Vec<_>=k.curves.iter().filter(|c|c.path.is_periodic()).map(|c|(c.id,c.name.clone(),c.path.clone())).collect();
         let Some(c)=k.curves.iter_mut().find(|c|c.id==id) else{return};
         ui.separator();
-        ui.text_edit_singleline(&mut c.name);
+        let mut name=c.name.clone();
+        if ui.text_edit_singleline(&mut name).changed() && !name.trim().is_empty() && !layers.iter().enumerate().any(|(i,l)|l.keys.values().any(|k|k.curves.iter().any(|v|(i!=self.layer || v.id!=id) && v.name==name))){c.name=name;}
         let mut closed=c.path.is_periodic();
         if ui.checkbox(&mut closed,"Closed").changed() && let Ok(path)=c.path.clone().with_periodic(closed){c.path=path;}
         ui.horizontal(|ui|{
-            ui.color_edit_button_srgb(&mut c.stroke);
-            ui.add(DragValue::new(&mut c.width).speed(0.1).range(0.0..=500.).prefix("Stroke "));
+            let width_id=ui.scope_id().with(("stroke_width",self.scene,self.layer,c.id));
+            let mut stroke=c.width>0.;
+            if ui.checkbox(&mut stroke,"Stroke").changed(){
+                if stroke {c.width=ui.data(|d|d.get_temp::<f32>(width_id)).unwrap_or(5.).max(0.01);}
+                else {ui.data_mut(|d|d.insert_temp(width_id,c.width));c.width=0.;}
+            }
+            ui.add_enabled_ui(stroke,|ui|{
+                ui.color_edit_button_srgb(&mut c.stroke);
+                ui.add(DragValue::new(&mut c.width).speed(0.1).range(0.01..=500.).prefix("Width "));
+            });
             let mut fill=c.fill.is_some();
             if ui.checkbox(&mut fill,"Fill").changed(){c.fill=fill.then_some([100,180,165]);}
             if let Some(f)=&mut c.fill {ui.color_edit_button_srgb(f);}
@@ -224,7 +242,7 @@ impl Editor {
         if ui.button("Delete selected curves").clicked(){k.curves.retain(|v|!n.ids.contains(&v.id));n.ids.clear();n.cv=None;}
         if k!=old {layers[self.layer].keys.insert(self.frame,k);}
     }
-    pub(super) fn native_stage(&mut self,ui:&mut Ui,r:&egui::Response,p:&egui::Painter,z:f32,screen:impl Fn(V)->Pos2,world:impl Fn(Pos2)->V) {
+    pub(super) fn native_stage(&mut self,curve_hit:&mut Option<(usize,u64)>,ui:&mut Ui,r:&egui::Response,p:&egui::Painter,z:f32,screen:impl Fn(V)->Pos2,world:impl Fn(Pos2)->V) {
         let n=&mut self.native;
         let owner=(self.scene,self.layer,self.frame);
         if n.owner!=Some(owner){*n=Native{owner:Some(owner),..Default::default()};}
@@ -234,13 +252,55 @@ impl Editor {
         let mut pick=None;
         let mut vertex=None;
         let mut binding_hit=None;
-        for (i,curve,path) in kc::curves::frame_paths(layers,&mut self.cache,f,self.doc.fps,self.rest,false) {
-                let c=&curve;
+        let paths=kc::curves::frame_paths(layers,&mut self.cache,f,self.doc.fps,self.rest,false);
+        let pin_mode=self.pin_pick.is_some();
+        if let Some((scene,rig,frame,joint))=self.pin_pick {
+            if scene!=self.scene || frame!=f || layers.get(rig).is_none_or(|l|l.fx_locked || !l.visible) || r.secondary_clicked(){self.pin_pick=None;return}
+            if r.clicked_by(egui::PointerButton::Primary) && let Some(m)=mouse {
+                let mut chosen=None;
+                for item in kc::sdf::items(layers,&paths,false) {let kc::sdf::Item::Curve(i,c,path,false)=item else{continue};if layers[i].locked || !layers[i].visible {continue}
+                    let pts:Vec<_>=sample(path).into_iter().map(&screen).collect();
+                    if !hit(&pts,m,c.fill.is_some() && path.is_periodic(),12.+c.width*z*0.5){continue}
+                    let controls=layers[rig].fx(f);
+                    let Some(e)=controls.items.iter().find(|e|e.joint==joint) else{continue};
+                    let (center,turn)=if self.rest {(e.pos,0.)} else {
+                        (self.cache[rig].resolved_position(joint).unwrap_or(e.pos),
+                         self.cache[rig].resolved_rotation(joint).unwrap_or(e.rotation)-e.rotation)
+                    };
+                    chosen=kc::CurvePin::bind(i,c.id,path,center,turn);
+                }
+                if let Some(pin)=chosen {if kc::curves::pin_cycle(layers,rig,pin){self.status="Pin would create a dependency cycle".into();}else{let l=&mut layers[rig];let mut fx=l.fx(f);fx.pins.insert(joint,pin);fx.ik_start=None;l.controls.insert(f,fx);self.pin_pick=None;for entry in &mut self.cache {*entry=Default::default();}ui.ctx().request_repaint();self.status="Effector pinned to NURBS".into();}}
+                else {self.status="Click the outline or fill of a visible unlocked NURBS. Escape cancels.".into();}
+            }
+        }
+        self.sdf_cache.resize_with(layers.len(),||None);
+        let mut sdf_hit=None;
+        let select_curve=ui.is_enabled() && r.clicked_by(egui::PointerButton::Primary)
+            && !pin_mode && !self.draw && !n.build && !n.edit && !n.bind_mode
+            && self.playing.is_none() && self.mirror_pick.is_none();
+        for item in kc::sdf::items(layers,&paths,false) {
+                let (i,c,path,owned)=match item {
+                    kc::sdf::Item::Field(index,field)=>{
+                        match crate::sdf::preview(&mut self.sdf_cache[index],field,p,screen(V::new(0.,0.)),z,mouse) {
+                            Ok(true) if !layers[index].locked=>sdf_hit=Some(index),
+                            Err(e)=>self.status=format!("{}: {e}",layers[index].name),
+                            _=>{}
+                        }
+                        continue
+                    }
+                    kc::sdf::Item::Curve(i,c,path,owned)=>(i,c,path,owned),
+                };
                 let active=i==self.layer;
                 let selected=active && n.ids.contains(&c.id);
-                let pts:Vec<_>=sample(&path).into_iter().map(&screen).collect();
-                if active && let Some(m)=mouse && hit(&pts,m,c.fill.is_some() && path.is_periodic(),5.+c.width*z*0.5){pick=Some(c.id);}
-                paint(p,pts,c,z,selected);
+                let pts:Vec<_>=sample(path).into_iter().map(&screen).collect();
+                if (active || select_curve) && layers[i].visible && !layers[i].locked
+                    && (!owned || (active && n.edit)) && let Some(m)=mouse
+                    && hit(&pts,m,c.fill.is_some() && path.is_periodic(),5.+c.width*z*0.5) {
+                    if active {pick=Some(c.id);}
+                    if select_curve {*curve_hit=Some((i,c.id));}
+                }
+                if !owned {paint(p,pts,c,z,selected);}
+                else if selected && n.edit {p.add(egui::Shape::line(pts,Stroke::new(1.,T.selection)));}
                 // AC bone_tool::draw_selected_weights: inspect the bound geometry from the bone layer.
                 if self.rest && let Some(b)=&c.bind && b.layer==self.layer && let Some(rig_layer)=layers.get(b.layer) {
                     let rig=rig_layer.key(f).rig;
@@ -261,7 +321,7 @@ impl Editor {
                                 else {p.circle_stroke(q,2.5,Stroke::new(1.,C::GRAY));}
                                 if let Some(m)=mouse {let d=m.distance(q);if d<nearest {nearest=d;hover=Some((q,w));}}
                             }
-                            if let Some((q,w))=hover {let text=selected.iter().map(|b|format!("{}: {:.6}",b.display_name(),w.weight(b.id))).collect::<Vec<_>>().join("\n");let galley=p.layout_no_wrap(text,font(Type::Caption),C::WHITE);let pos=q+vec2(12.,12.);let overlay=ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("bone_weight")));overlay.rect_filled(Rect::from_min_size(pos,galley.size()+vec2(12.,8.)),4.,C::BLACK);overlay.galley(pos+vec2(6.,4.),galley,C::WHITE);}
+                            if let Some((q,w))=hover {let text=selected.iter().map(|b|format!("{}: {:.6}",b.display_name(),w.weight(b.id))).collect::<Vec<_>>().join("\n");let galley=p.layout_no_wrap(text,font(Type::Caption),C::WHITE);let pos=q+vec2(12.,12.);let overlay=ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::unique("bone_weight")));overlay.rect_filled(Rect::from_min_size(pos,galley.size()+vec2(12.,8.)),4.,C::BLACK);overlay.galley(pos+vec2(6.,4.),galley,C::WHITE);}
                         }
                         for (id,region) in &b.regions {if selected.iter().any(|bone|bone.id==*id) {for (j,contour) in region.contours.iter().enumerate(){let color=if region.active {if j==0 {C::YELLOW}else{ACCENT}}else{C::GRAY};p.add(egui::Shape::line(sample(contour).into_iter().map(&screen).collect(),Stroke::new(1.5,color)));}}}
                     }
@@ -288,6 +348,13 @@ impl Editor {
                     }
                 }
         }
+        if pin_mode{return}
+        if curve_hit.is_some_and(|(i,_)|i!=self.layer) {return}
+        if r.clicked() && !n.build && !n.edit && !n.bind_mode && !self.draw && pick.is_none()
+            && layers[self.layer].geometry && let Some(index)=sdf_hit {
+            self.layer=index; self.fx=false; self.reset_selection();return
+        }
+        if layers[self.layer].sdf.is_some(){return}
         if n.bind_mode && self.rest && layers[self.layer].geometry {
             if layers[self.layer].locked || !layers[self.layer].visible || self.playing.is_some(){return}
             let mut k=layers[self.layer].key(f);let old=k.clone();
@@ -323,6 +390,8 @@ impl Editor {
             if k!=old {layers[self.layer].keys.insert(f,k);ui.ctx().request_repaint();}
             return
         }
+        let reserved=reserved_id(layers,self.layer);
+        let mut names:std::collections::HashSet<String>=layers.iter().flat_map(|l|l.keys.values()).flat_map(|k|k.curves.iter()).map(|c|c.name.clone()).collect();
         let l=&mut layers[self.layer];
         if !l.geometry || l.locked || !l.visible || self.playing.is_some(){return}
         let mut k=l.key(f);
@@ -351,7 +420,7 @@ impl Editor {
             if let Ok(path)=NurbsPath::from_controls(n.draft.clone()).and_then(|path|path.with_periodic(n.closed && n.draft.len()>2)) {
                 p.add(egui::Shape::line(sample(&path).into_iter().map(&screen).collect(),Stroke::new(2.,C::WHITE)));
                 if finish {
-                    let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0)+1;
+                    let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
                     k.curves.push(Curve{id,name:format!("NURBS {id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
                     n.ids=vec![id];n.edit=true;
                 }
@@ -368,13 +437,28 @@ impl Editor {
                     n.ids.retain(|&j|j!=id);
                     if !shift || !had || vertex.is_some(){n.ids.push(id);}
                     if r.double_clicked(){n.edit=true;self.rest=true;}
-                    if r.drag_started() && self.rest {n.drag=Some((n.cv,ui.input(|i|i.modifiers.ctrl)));}
+                    if r.drag_started() && self.rest {
+                        let ctrl=ui.input(|i|i.modifiers.ctrl);
+                        if ctrl && n.cv.is_none(){
+                            let mut next=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
+                            let mut copies=Vec::new();
+                            for mut c in k.curves.iter().filter(|c|n.ids.contains(&c.id)).cloned(){
+                                c.id=next;next+=1;
+                                let base=c.name.clone();let mut suffix=2;
+                                loop {let candidate=format!("{base}_{suffix}");if names.insert(candidate.clone()){c.name=candidate;break}suffix+=1;}
+                                copies.push(c);
+                            }
+                            n.ids=copies.iter().map(|c|c.id).collect();k.curves.extend(copies);
+                        }
+                        n.drag=Some((n.cv,ctrl));
+                    }
                 }else{n.ids.clear();}
             }
             if r.dragged_by(egui::PointerButton::Primary) && let Some((cv,ctrl))=n.drag {
                 let d=ui.input(|i|i.pointer.delta());
                 for c in k.curves.iter_mut().filter(|v|n.ids.contains(&v.id)){
                     if cv.is_some() && n.ids.last()!=Some(&c.id){continue}
+                    if cv.is_none() && let Some(bind)=&mut c.bind && let Some(path)=&mut bind.manual_source {for j in 0..path.controls().len(){let mut v=path.controls()[j];v.position.x+=(d.x/z) as f64;v.position.y+=(d.y/z) as f64;if let Ok(next)=path.set_control(j,v){*path=next;}}}
                     for j in 0..c.path.controls().len(){
                         if cv.is_some_and(|i|i!=j){continue}
                         let mut v=c.path.controls()[j];

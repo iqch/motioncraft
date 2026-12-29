@@ -15,10 +15,10 @@ impl Editor {
         let l=&mut self.doc.scenes[self.scene].layers[self.layer];
         let locked=if self.fx{l.fx_locked}else{l.locked};
         let f=self.frame;
-        let independent_id=ui.id().with("independent_mode");
+        let independent_id=ui.scope_id().with("independent_mode");
         let mut independent=ui.data_mut(|d|d.get_temp::<bool>(independent_id)).unwrap_or(true);
         let mut hidden=Vec::<String>::new();
-        let filter_id=ui.id().with(("channel_filter",self.scene,self.layer,self.fx));
+        let filter_id=ui.scope_id().with(("channel_filter",self.scene,self.layer,self.fx));
         let mut values=Vec::<(String,f32)>::new();
         ui.horizontal(|ui|{
             ui.selectable_value(&mut independent,true,"Channels");
@@ -96,7 +96,7 @@ impl Editor {
                             let old=value;
                             if is_enum {egui::ComboBox::from_id_salt("bone").width(65.).selected_text(enum_bones.iter().find(|b|b.id as f32==value).map_or_else(||"Missing".into(),|b|b.display_name())).show_ui(ui,|ui|{for b in &enum_bones{ui.selectable_value(&mut value,b.id as f32,b.display_name());}});}else if discrete{let mut on=value>=0.5;if ui.checkbox(&mut on,"").changed(){value=if on{1.}else{0.};}}else{ui.add_sized([65.,20.],crate::numeric_drag::DragValue::new(&mut value).speed(0.01));}
                             let toggle=ui.button(if keyed{"◆"}else{"◇"}).clicked();
-                            if toggle||value!=old {selected=name.clone();ui.data_mut(|d|d.remove::<Picks>(id.with("keys")));let c=l.scalar_channels.entry(name.clone()).or_default();c.discrete=discrete;if toggle&&keyed&&value==old{c.keys.remove(&f);}else{let k=c.keys.entry(f).or_insert_with(||kinetic_core::motion::ScalarKey::new(value));k.value=value;if discrete{k.interpolation=kinetic_core::motion::Interpolation::Hold;c.post=PostExtrapolation::Hold;}}}
+                            if toggle||value!=old {selected=name.clone();ui.data_mut(|d|d.remove::<Picks>(id.with("keys")));let c=l.scalar_channels.entry(name.clone()).or_default();c.discrete=discrete;if toggle&&keyed&&value==old{c.keys.remove(&f);}else{let k=c.keys.entry(f).or_insert_with(||{let mut k=kinetic_core::motion::ScalarKey::new(value);k.interpolation=kinetic_core::motion::Interpolation::Bezier;k});k.value=value;if discrete{k.interpolation=kinetic_core::motion::Interpolation::Hold;c.post=PostExtrapolation::Hold;}}}
                         });
                     });});}
                 });
@@ -133,7 +133,7 @@ impl Editor {
         ui.add_enabled_ui(!locked,|ui|{
             ui.horizontal(|ui|{ui.label(format!("Span from frame {start}"));mode(ui,tween,motion);});
             let Some(base)=motion.as_mut().filter(|_|*tween) else{ui.label("Select Motion tween to edit its easing curve.");return};
-            let id=ui.id().with("motion_channel");
+            let id=ui.scope_id().with("motion_channel");
             let mut selected=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_default();
             if !channels.iter().any(|(k,_)|*k==selected){selected.clear();}
             egui::ComboBox::from_id_salt("channel").selected_text(channels.iter().find(|(k,_)|*k==selected).map(|(_,v)|v.as_str()).unwrap_or("Default easing")).show_ui(ui,|ui|{
@@ -248,7 +248,7 @@ fn graph(ui:&mut Ui,id:egui::Id,l:&mut Layer,values:&[(String,f32)],selected:&mu
     let mut zoom=ui.data(|d|d.get_temp::<f32>(id.with("zoom"))).unwrap_or(1.);
     let mut pan=ui.data(|d|d.get_temp::<f32>(id.with("pan"))).unwrap_or(0.);
     let mut action=0;
-    let clip_id=egui::Id::new("kc_motion_clipboard");
+    let clip_id=egui::Id::unique("kc_motion_clipboard");
     ui.horizontal_wrapped(|ui|{
         ui.checkbox(&mut solo,"Solo");
         ui.checkbox(&mut linked,"Link handles");
@@ -459,7 +459,7 @@ fn graph(ui:&mut Ui,id:egui::Id,l:&mut Layer,values:&[(String,f32)],selected:&mu
         c.discrete=kc::discrete_channel(selected);
         let y=if kc::enum_channel(selected){c.sample(f).or_else(||values.iter().find(|(n,_)|n.as_str()==selected.as_str()).map(|v|v.1)).unwrap_or(0.)}
             else if c.discrete{(val(q.y)>=0.5) as u8 as f32}else{val(q.y)};
-        let mut k=ScalarKey::new(y);if c.discrete{k.interpolation=Interpolation::Hold;}
+        let mut k=ScalarKey::new(y);k.interpolation=Interpolation::Bezier;if c.discrete{k.interpolation=Interpolation::Hold;}
         c.keys.entry(f).or_insert(k);*frame=f;keys=vec![(selected.clone(),f)];
     }
     if let Some(d)=&drag && let Some(q)=pointer && (res.dragged()||res.drag_stopped()){
@@ -496,7 +496,7 @@ fn graph(ui:&mut Ui,id:egui::Id,l:&mut Layer,values:&[(String,f32)],selected:&mu
         }
     }
     if !ui.input(|i|i.pointer.primary_down()){drag=None;}
-    ui.data_mut(|d|d.insert_temp(egui::Id::new("kc_graph_focus"),res.id));
+    ui.data_mut(|d|d.insert_temp(egui::Id::unique("kc_graph_focus"),res.id));
     if res.has_focus(){
         ui.memory_mut(|m|m.set_focus_lock_filter(res.id,egui::EventFilter{horizontal_arrows:true,..Default::default()}));
         let mut dx=0;

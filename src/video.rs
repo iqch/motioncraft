@@ -30,7 +30,7 @@ impl Editor {
             }
         }
         if let Some(job)=&self.video.job {
-            egui::Modal::new(egui::Id::new("video_progress")).show(ctx,|ui|{
+            egui::Modal::new(egui::Id::unique("video_progress")).show(ctx,|ui|{
                 ui.heading("Exporting video");
                 let done=job.done.load(Ordering::Relaxed);
                 ui.add(egui::ProgressBar::new(done as f32/job.total as f32).text(format!("{done} / {}",job.total)));
@@ -41,7 +41,7 @@ impl Editor {
         if !self.video.open{return}
         let mut start=false;let mut close=false;
         let max=self.doc.scenes[self.scene].frames;
-        egui::Modal::new(egui::Id::new("video_options")).show(ctx,|ui|{
+        egui::Modal::new(egui::Id::unique("video_options")).show(ctx,|ui|{
             ui.heading("Export video");
             ui.horizontal(|ui|{
                 ui.label("Resolution scale");
@@ -115,10 +115,29 @@ fn export(doc:&Document,scene:usize,first:u32,last:u32,divisor:usize,quality:usi
         for f in 1..=last {
             if cancel.load(Ordering::Relaxed){return Err("Video export cancelled".into())}
             // Advance every rig from frame one, including before the requested range.
+            kc::curves::advance_pins(layers,&mut cache,f,doc.fps);
             for (i,l) in layers.iter().enumerate().filter(|(_,l)|!l.geometry){cache[i].sample_at_fps(l,f,doc.fps);}
             if f<first {continue}
             for px in pixels.chunks_exact_mut(3){px.copy_from_slice(&[105,89,89]);}
-            for (_,c,posed) in kc::curves::frame_paths(layers,&mut cache,f,doc.fps,false,true) {
+            let paths=kc::curves::frame_paths(layers,&mut cache,f,doc.fps,false,true);
+            for item in kc::sdf::items(layers,&paths,true) {
+                    let (c,posed)=match item {
+                        kc::sdf::Item::Curve(_,c,path,false)=>(c,path),
+                        kc::sdf::Item::Curve(_,_,_,true)=>continue,
+                        kc::sdf::Item::Field(index,field)=>{
+                            field.draw(scale,[0,0,w as i32,h as i32],|x,y,tile|{
+                                for (dy,row) in tile.pixels.chunks_exact(tile.width as usize*4).enumerate(){
+                                    let start=((y as usize+dy)*w+x as usize)*3;
+                                    for (dst,src) in pixels[start..].chunks_exact_mut(3).zip(row.chunks_exact(4)){
+                                        for ch in 0..3 {
+                                            dst[ch]=src[ch].saturating_add(((dst[ch] as u16*(255-src[3] as u16)+127)/255) as u8);
+                                        }
+                                    }
+                                }
+                            }).map_err(|e|format!("{} · frame {f}: {e}",layers[index].name))?;
+                            continue
+                        }
+                    };
                     let n=(posed.controls().len().saturating_mul(64*ssaa)).clamp(128,16384);
                     let pts:Vec<V>=(0..=n).filter_map(|i|posed.evaluate(i as f64/n as f64).ok().map(|p|V::new(p.x as f32,p.y as f32)*scale)).collect();
                     if let Some(fill)=c.fill && c.path.is_periodic(){fill_mask(&pts,w,h,&mut mask);blend(&mut pixels,&mask,fill,c.opacity);}
@@ -128,7 +147,8 @@ fn export(doc:&Document,scene:usize,first:u32,last:u32,divisor:usize,quality:usi
             for (i,l) in layers.iter().enumerate().filter(|(_,l)|!l.geometry && (l.renders() || l.fx_renderable)) {
                 let (arm,pose)=cache[i].sample_at_fps(l,f,doc.fps);
                 let segs=kc::stable_ik::segments(arm,pose);
-                let effects=l.fx(f);
+                let mut effects=l.fx(f);
+                for e in &mut effects.items {if let Some(v)=arm.joint_effectors.iter().find(|v|v.joint==e.joint){e.pos=v.pos;e.rotation=v.rotation;}}
                 let joint_color=|id|arm.joint_styles.get(&id).and_then(|v|v.color).or_else(||arm.bone_into(id).map(|b|b.color)).or_else(||effects.items.iter().find(|e|e.joint==id).map(|e|e.color)).unwrap_or([118,173,157]);
                 let joint_at=|id|arm.bones.iter().zip(&segs).find_map(|(b,&(a,t))|if b.child==id{Some(t)}else if b.parent==id{Some(a)}else{None});
                 if l.renders(){

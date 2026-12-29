@@ -3,6 +3,8 @@ use super::*;
 use egui::{Align2,StrokeKind};
 use theme::{TARGET,SQUARE,color};
 use std::time::Duration;
+#[derive(Clone)]
+struct InlineRename { scene:usize, layer:usize, original:String, text:String, focus:bool }
 const ROW_H: f32 = TARGET;
 const RULER_H: f32 = 24.0;
 /// Frame cell width at 100 % zoom, and the zoom range (Ctrl+wheel over the frames, or the
@@ -34,7 +36,7 @@ impl Editor {
     }
     pub(super) fn transport(&mut self,ui:&mut Ui,keyboard_owned:bool,motion:bool) {
         let frames=self.doc.scenes[self.scene].frames.max(1);
-        let graph=ui.data(|d|d.get_temp::<egui::Id>(egui::Id::new("kc_graph_focus")));
+        let graph=ui.data(|d|d.get_temp::<egui::Id>(egui::Id::unique("kc_graph_focus")));
         let graph_focused=motion && graph.is_some_and(|id|ui.memory(|m|m.has_focus(id)));
         if ui.is_enabled() && !self.native.has_draft()
             && (graph_focused || (!keyboard_owned && !ui.ctx().egui_wants_keyboard_input())) {
@@ -69,6 +71,7 @@ impl Editor {
 
         });
         let frames=self.doc.scenes[self.scene].frames;
+        let renaming=ui.data(|d|d.get_temp::<InlineRename>(egui::Id::unique("mc_inline_layer_rename"))).is_some();
         ui.horizontal_wrapped(|ui|{
             ui.spacing_mut().item_spacing.x=4.;
             if icon_button(ui,"First frame",None,Icon::First).clicked(){self.seek(1);}
@@ -88,8 +91,8 @@ impl Editor {
             let l=&mut self.doc.scenes[self.scene].layers[self.layer];
             ui.add_enabled_ui(if self.fx{!l.fx_locked}else{!l.locked},|ui|{
                 let f=self.frame;
-                let add=icon_button(ui,"Insert keyframe (F6)",None,Icon::InsertKeyframe).clicked() || (ui.is_enabled() && ui.input(|i|i.key_pressed(egui::Key::F6)&& !i.modifiers.shift));
-                let del=f>1 && (icon_button(ui,"Remove keyframe (Shift+F6)",None,Icon::Trash).clicked() || (ui.is_enabled() && ui.input(|i|i.key_pressed(egui::Key::F6)&& i.modifiers.shift)));
+                let add=icon_button(ui,"Insert keyframe (F6)",None,Icon::InsertKeyframe).clicked() || (ui.is_enabled() && !renaming && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i|i.key_pressed(egui::Key::F6)&& !i.modifiers.shift));
+                let del=f>1 && (icon_button(ui,"Remove keyframe (Shift+F6)",None,Icon::Trash).clicked() || (ui.is_enabled() && !renaming && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i|i.key_pressed(egui::Key::F6)&& i.modifiers.shift)));
                 if self.fx {
                     if add && !l.controls.contains_key(&f) {let k=l.fx(f);l.controls.insert(f,k);}
                     if del {l.controls.remove(&f);}
@@ -119,6 +122,8 @@ impl Editor {
                 let owner=layers.iter().position(|l|l.bone_track==Some(self.layer));
                 layers.remove(self.layer);
                 for l in layers.iter_mut(){
+                    for c in l.controls.values_mut(){c.pins.retain(|_,p|{if p.layer==self.layer{return false}if p.layer>self.layer{p.layer-=1;}true});}
+                    if let Some(s)=&mut l.sdf {s.remove_layer(self.layer);}
                     l.bone_track=l.bone_track.and_then(|i|match i.cmp(&self.layer){
                         std::cmp::Ordering::Less=>Some(i),
                         std::cmp::Ordering::Equal=>None,
@@ -156,8 +161,17 @@ impl Editor {
         let rh=ROW_H;
         let frames=self.doc.scenes[self.scene].frames;
         if self.cell==0. {self.cell=CELL_DEFAULT;}
+        let groups=self.doc.scenes[self.scene].layer_groups();
         let layers=&mut self.doc.scenes[self.scene].layers;
-        let rows:Vec<_>=layers.iter().enumerate().flat_map(|(i,l)|[(i,false),(i,true)].into_iter().take(if l.geometry{1}else{2})).collect();
+        let rows:Vec<_>=groups.iter().flatten().flat_map(|&i|[(i,false),(i,true)].into_iter().take(if layers[i].geometry{1}else{2})).collect();
+        let mut boundaries=vec![0usize];
+        for g in &groups {boundaries.push(boundaries.last().copied().unwrap_or(0)+g.iter().map(|&i|if layers[i].geometry{1}else{2}).sum::<usize>());}
+        let rename_id=egui::Id::unique("mc_inline_layer_rename");
+        let mut rename=ui.data(|d|d.get_temp::<InlineRename>(rename_id)).filter(|r|r.scene==self.scene && layers.get(r.layer).is_some_and(|l|l.name==r.original));
+        let drag_id=resp.id.with(("layer_reorder",self.scene));
+        let mut layer_drag=ui.data(|d|d.get_temp::<usize>(drag_id));
+        if !resp.dragged() && !resp.drag_stopped(){layer_drag=None;}
+
         if resp.hovered(){
             let (wheel,ctrl)=ui.input(|i|(i.smooth_scroll_delta,i.modifiers.ctrl));
             if ctrl {self.cell=(self.cell*(wheel.y*0.003).exp()).clamp(3.,48.);}
@@ -195,10 +209,15 @@ impl Editor {
             let f=frame_at(m.x);let l=&layers[i];
             (if fx{l.controls.contains_key(&f)}else{l.keys.contains_key(&f)}).then_some((i,fx,f))
         };
-        if ui.is_enabled() && resp.drag_started_by(egui::PointerButton::Primary) {
+        if rename.is_none() && ui.is_enabled() && resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(m)=resp.interact_pointer_pos(){
                 let start=ui.input(|i|i.pointer.press_origin()).unwrap_or(m-resp.drag_delta());
-                if let Some(k)=key_at(start){
+                if start.x<split-108. && start.y>=rows_top {
+                    if let Some(&(i,_))=rows.get(self.row_offset+((start.y-rows_top)/rh) as usize) {
+                        layer_drag=groups.iter().position(|g|g.contains(&i));
+                        self.timeline_drag=None;self.playing=None;
+                    }
+                } else if let Some(k)=key_at(start){
                     if !self.timeline_keys.contains(&k){if !ui.input(|i|i.modifiers.shift||i.modifiers.ctrl){self.timeline_keys.clear();}self.timeline_keys.push(k);}
                     self.timeline_drag=Some((k.2,0));self.playing=None;
                 }
@@ -235,7 +254,7 @@ impl Editor {
                 self.timeline_drag=None;
             }
         }
-        if self.timeline_drag.is_none() && let Some(m)=press.filter(|m|m.x>=split){
+        if layer_drag.is_none() && self.timeline_drag.is_none() && let Some(m)=press.filter(|m|m.x>=split){
             self.frame=frame_at(m.x);self.playing=None;self.start=None;self.drag=None;
         }
     let step = [1u32, 2, 5, 10, 20, 50, 100, 200, 500].into_iter().find(|s| *s as f32 * cell_w >= 28.0).unwrap_or(1000);
@@ -254,6 +273,7 @@ impl Editor {
         }
     }
 
+        let mut rename_visible=false;
         for (row,&(i,fx)) in rows.iter().skip(self.row_offset).take(cap).enumerate(){
             let y=rows_top+row as f32*rh;
             let child=layers.iter().any(|l|l.geometry && l.bone_track==Some(i));
@@ -265,7 +285,32 @@ impl Editor {
             let marker=|x:f32,icon|icons::paint(&painter,Rect::from_center_size(pos2(x,y+rh*0.5),vec2(16.,16.)),icon,T.icon);
             let indent=body.left()+if fx{47.}else if child{34.}else{21.};
             marker(indent,if l.geometry||fx{Icon::Layer}else{Icon::Bone});
-            painter.with_clip_rect(Rect::from_min_max(left.min,pos2(split-108.,y+rh))).text(pos2(indent+14.,y+rh*0.5),Align2::LEFT_CENTER,if fx{"Effectors"}else{&l.name},font(Type::Body),T.text);
+            let name_rect=Rect::from_min_max(pos2(indent+14.,y+2.),pos2((split-108.).max(indent+15.),y+rh-2.));
+            if !fx && ui.is_enabled() && resp.double_clicked_by(egui::PointerButton::Primary) && resp.interact_pointer_pos().is_some_and(|m|name_rect.contains(m)) {
+                rename=Some(InlineRename{scene:self.scene,layer:i,original:l.name.clone(),text:l.name.clone(),focus:true});
+                layer_drag=None;self.timeline_drag=None;
+            }
+            if !fx && rename.as_ref().is_some_and(|r|r.layer==i) {
+                rename_visible=true;
+                let mut r=rename.take().unwrap();
+                let cancel=ui.input_mut(|input|input.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
+                let enter=ui.input(|input|input.key_pressed(egui::Key::Enter));
+                let field=ui.put(name_rect,egui::TextEdit::singleline(&mut r.text).id(rename_id.with((self.scene,i))).desired_width(name_rect.width()).char_limit(128));
+                if r.focus {
+                    field.request_focus();
+                    if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),field.id){
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0),egui::text::CCursor::new(r.text.chars().count()))));
+                        state.store(ui.ctx(),field.id);
+                    }
+                    r.focus=false;rename=Some(r);
+                }else if cancel {field.surrender_focus();}
+                else if enter || field.lost_focus() || ui.input(|input|input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|m|!name_rect.contains(m))) {
+                    field.surrender_focus();
+                    if !r.text.trim().is_empty(){l.name=r.text;}
+                }else{rename=Some(r);}
+            }else{
+                painter.with_clip_rect(Rect::from_min_max(left.min,pos2(split-108.,y+rh))).text(pos2(indent+14.,y+rh*0.5),Align2::LEFT_CENTER,if fx{"Effectors"}else{&l.name},font(Type::Body),T.text);
+            }
             painter.text(pos2(split-95.,y+rh*0.5),Align2::CENTER_CENTER,"R",font(Type::Body),if if fx{l.fx_renderable}else{l.renders()}{T.accent_text}else{T.text_faint});
             if fx {marker(split-17.,if l.fx_locked{Icon::Lock}else{Icon::Unlock});}
             if !fx {
@@ -273,7 +318,7 @@ impl Editor {
                 marker(split-43.,if l.visible{Icon::Eye}else{Icon::EyeOff});
                 marker(split-17.,if l.locked{Icon::Lock}else{Icon::Unlock});
             }
-            if let Some(m)=press.filter(|m|m.y>=y && m.y<y+rh){
+            if layer_drag.is_none() && let Some(m)=press.filter(|m|m.y>=y && m.y<y+rh){
                 if resp.clicked() && m.x<split && m.x>=split-30. {if fx{l.fx_locked=!l.fx_locked;}else{l.locked=!l.locked;}self.drag=None;self.timeline_drag=None;}
                 else if resp.clicked() && !fx && m.x<split && m.x>=split-56. {l.visible=!l.visible;}
                 else if resp.clicked() && m.x>=split-108. && m.x<split-82. {if fx{l.fx_renderable=!l.fx_renderable;}else{l.renderable=Some(!l.renders());}}
@@ -297,7 +342,7 @@ impl Editor {
             }
         }
 
-            let marks:Vec<_>=if fx{l.controls.iter().map(|(&n,k)|(n-1,k.tween,k.motion.is_some(),k.items.is_empty())).collect()}else{l.keys.iter().map(|(&n,k)|(n-1,k.tween,k.motion.is_some(),if l.geometry{k.curves.is_empty()}else{k.rig.bones.is_empty()})).collect()};
+            let marks:Vec<_>=if fx{l.controls.iter().map(|(&n,k)|(n-1,k.tween,k.motion.is_some(),k.items.is_empty())).collect()}else{l.keys.iter().map(|(&n,k)|(n-1,k.tween,k.motion.is_some(),if l.geometry{l.sdf.is_none() && k.curves.is_empty()}else{k.rig.bones.is_empty()})).collect()};
             for (ki,&(start,tween,motion,empty)) in marks.iter().enumerate(){
                 let end=marks.get(ki+1).map_or(frames,|m|m.0);
                 if end<=first || start>first+visible_cols {continue}
@@ -349,6 +394,35 @@ impl Editor {
                 cp.add(egui::Shape::convex_polygon(vec![center-vec2(0.,r),center+vec2(r,0.),center+vec2(0.,r),center-vec2(r,0.)],T.ink,Stroke::new(0.8,T.text)));
             }
         }
+        if !rename_visible {rename=None;}
+        ui.data_mut(|d|{if let Some(r)=rename{d.insert_temp(rename_id,r);}else{d.remove::<InlineRename>(rename_id);}});
+        if let Some(source)=layer_drag.filter(|&i|i<groups.len()) {
+            if let Some(m)=resp.interact_pointer_pos().or_else(||ui.input(|i|i.pointer.latest_pos())) {
+                let target=self.row_offset as f32+(m.y-rows_top)/rh;
+                let slot=boundaries.iter().enumerate().min_by(|(_,a),(_,b)|((**a as f32-target).abs()).total_cmp(&(**b as f32-target).abs())).map(|(i,_)|i).unwrap_or(0);
+                let y=rows_top+(boundaries[slot] as f32-self.row_offset as f32)*rh;
+                let top=rows_top+(boundaries[source] as f32-self.row_offset as f32)*rh;
+                let bottom=rows_top+(boundaries[source+1] as f32-self.row_offset as f32)*rh;
+                let overlay=painter.with_clip_rect(Rect::from_min_max(pos2(body.left(),rows_top),body.max));
+                overlay.rect_filled(Rect::from_min_max(pos2(body.left(),top),pos2(body.right(),bottom)),0.,T.accent_dim.gamma_multiply(0.35));
+                if slot!=source && slot!=source+1 && m.x>=body.left() && m.x<split && m.y>=rows_top && m.y<=body.bottom(){
+                    overlay.line_segment([pos2(body.left(),y),pos2(body.right(),y)],Stroke::new(2.,T.accent_text));
+                    if resp.drag_stopped() && ui.is_enabled(){
+                        let mut reordered=groups.clone();let moved=reordered.remove(source);
+                        reordered.insert(if slot>source{slot-1}else{slot},moved);
+                        let order:Vec<_>=reordered.into_iter().flatten().collect();
+                        let remap=self.doc.scenes[self.scene].reorder_layers(&order);
+                        self.layer=remap[self.layer];
+                        if let Some((scene,layer,_))=&mut self.native.owner {if *scene==self.scene {*layer=remap[*layer];}}
+                        for k in &mut self.timeline_keys {k.0=remap[k.0];}
+                        self.cache.clear();self.sdf_cache.clear();self.start=None;self.drag=None;
+                        layer_drag=None;
+                    }
+                }
+            }
+        }
+        if resp.drag_stopped(){layer_drag=None;}
+        ui.data_mut(|d|{if let Some(i)=layer_drag{d.insert_temp(drag_id,i);}else{d.remove::<usize>(drag_id);}});
         let px=x_of(self.frame-1);
         if px+cell_w>grid.left() && px<grid.right(){
             let cx=frame_center(px,cell_w);

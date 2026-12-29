@@ -1,5 +1,6 @@
 pub mod motion;
 pub mod curves;
+pub mod sdf;
 pub use craft_motion::{armature,stable_ik,pushup,weights,skin,skin_mush,Effector,Vec2,ElementId};
 pub use armature::*;
 fn default_delta_mush()->bool {true}
@@ -11,6 +12,7 @@ use std::collections::{BTreeMap,HashSet};
 pub struct Key {#[serde(default,skip_serializing_if="Vec::is_empty")] pub curves:Vec<curves::Curve>,pub rig:Armature,pub pose:Pose,pub tween:bool,#[serde(default,skip_serializing_if="Option::is_none")] pub motion:Option<motion::MotionCurve>,#[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub motion_channels:BTreeMap<String,motion::MotionCurve>}
 #[derive(Clone,Default,PartialEq,Serialize,Deserialize)]
 pub struct Controls {
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub pins:BTreeMap<u64,CurvePin>,
     pub items:Vec<Effector>,pub tween:bool,
     #[serde(default,skip_serializing_if="Option::is_none")] pub motion:Option<motion::MotionCurve>,
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub motion_channels:BTreeMap<String,motion::MotionCurve>,
@@ -19,18 +21,23 @@ pub struct Controls {
     #[serde(default,skip_serializing_if="is_false")]
     pub reset_history:bool,
 }
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
+pub struct CurvePin {pub layer:usize,pub curve:u64,pub u:f64,#[serde(default)] pub basis:Option<[f32;3]>}
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
 pub struct IkStart {
     key:Key, angles:Vec<f32>, targets:Vec<stable_ik::Target>, gate:f32,
 }
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
 pub struct Layer {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub sdf:Option<sdf::Sdf>,
     /// Index of the bone track owned by this geometry layer, independent of curve overrides.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub bone_track:Option<usize>,
     #[serde(default="default_delta_mush")]
     pub delta_mush:bool,
     pub name:String,pub geometry:bool,pub visible:bool,pub locked:bool,pub gate:f32,
+    #[serde(default)] pub gravity:stable_ik::Gravity,
     #[serde(default)]
     pub fx_locked:bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -48,6 +55,115 @@ impl Default for Document {
     fn default()->Self {Self{version:1,width:1920,height:1080,fps:24,scenes:vec![Scene::new(1)]}}
 }
 impl Scene {
+    /// Names are reserved across all keys of the scene, including hidden layers.
+    /// Repeated instances of the same layer-local bone ID are not duplicates.
+    pub fn unique_bone_names(&mut self) -> bool {
+        let mut reserved = BTreeMap::new();
+        for (li, layer) in self.layers.iter().enumerate() {
+            for key in layer.keys.values() {
+                for bone in &key.rig.bones {
+                    reserved.entry(bone.display_name()).or_insert((li, bone.id));
+                }
+            }
+        }
+        let mut replacements = BTreeMap::new();
+        let mut changed = false;
+        for (li, layer) in self.layers.iter_mut().enumerate() {
+            for key in layer.keys.values_mut() {
+                for bone in &mut key.rig.bones {
+                    let name = bone.display_name();
+                    let owner = (li, bone.id);
+                    if reserved.get(&name) == Some(&owner) { continue; }
+                    let replacement = replacements.entry((owner, name.clone())).or_insert_with(|| {
+                        let mut n = 2u64;
+                        loop {
+                            let candidate = format!("{name}_{n}");
+                            if !reserved.contains_key(&candidate) {
+                                reserved.insert(candidate.clone(), owner);
+                                break candidate;
+                            }
+                            n += 1;
+                        }
+                    });
+                    bone.name = replacement.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Names are reserved across all keys of the scene, including hidden layers.
+    /// Repeated instances of the same layer-local curve ID are not duplicates.
+    pub fn unique_curve_names(&mut self) -> bool {
+        let mut reserved = BTreeMap::new();
+        for (li, layer) in self.layers.iter().enumerate() {
+            for key in layer.keys.values() {
+                for curve in &key.curves {
+                    reserved.entry(curve.name.clone()).or_insert((li, curve.id));
+                }
+            }
+        }
+        let mut replacements = BTreeMap::new();
+        let mut changed = false;
+        for (li, layer) in self.layers.iter_mut().enumerate() {
+            for key in layer.keys.values_mut() {
+                for curve in &mut key.curves {
+                    let name = curve.name.clone();
+                    let owner = (li, curve.id);
+                    if reserved.get(&name) == Some(&owner) { continue; }
+                    let replacement = replacements.entry((owner, name.clone())).or_insert_with(|| {
+                        let mut n = 2u64;
+                        loop {
+                            let candidate = format!("{name}_{n}");
+                            if !reserved.contains_key(&candidate) {
+                                reserved.insert(candidate.clone(), owner);
+                                break candidate;
+                            }
+                            n += 1;
+                        }
+                    });
+                    curve.name = replacement.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Connected ownership groups; shared rigs keep all their owners together.
+    pub fn layer_groups(&self)->Vec<Vec<usize>> {
+        let mut roots:Vec<usize>=(0..self.layers.len()).collect();
+        for (i,l) in self.layers.iter().enumerate() {
+            if !l.geometry {continue}
+            if let Some(j)=self.assigned_track(i) {
+                let (a,b)=(roots[i],roots[j]);
+                for r in &mut roots {if *r==b {*r=a;}}
+            }
+        }
+        let mut groups:Vec<Vec<usize>>=Vec::new();
+        for i in 0..roots.len() {
+            if let Some(g)=groups.iter_mut().find(|g|roots[g[0]]==roots[i]) {g.push(i);}else{groups.push(vec![i]);}
+        }
+        for g in &mut groups {g.sort_by_key(|&i|!self.layers[i].geometry);}
+        groups
+    }
+    /// Apply a complete permutation and preserve every layer-index reference.
+    pub fn reorder_layers(&mut self,order:&[usize])->Vec<usize> {
+        let mut remap=vec![0;order.len()];
+        for (new,&old) in order.iter().enumerate(){remap[old]=new;}
+        let mut old:Vec<_>=std::mem::take(&mut self.layers).into_iter().map(Some).collect();
+        self.layers=order.iter().map(|&i|old[i].take().unwrap()).collect();
+        for l in &mut self.layers {
+            for c in l.controls.values_mut(){c.pins.retain(|_,p|if let Some(&n)=remap.get(p.layer){p.layer=n;true}else{false});}
+            if let Some(i)=&mut l.bone_track {if let Some(&n)=remap.get(*i){*i=n;}}
+            if let Some(s)=&mut l.sdf {for m in &mut s.members {if let Some(&n)=remap.get(m.layer){m.layer=n;}}}
+            for c in l.keys.values_mut().flat_map(|k|&mut k.curves) {
+                if let Some(b)=&mut c.bind {if let Some(&n)=remap.get(b.layer){b.layer=n;}}
+            }
+        }
+        remap
+    }
     pub fn assigned_track(&self,host:usize)->Option<usize>{
         let layer=self.layers.get(host)?;
         if !layer.geometry {return Some(host)}
@@ -66,6 +182,9 @@ impl Scene {
         }
         let i=host+1;
         for l in &mut self.layers {
+            if let Some(sdf)=&mut l.sdf {
+                for m in &mut sdf.members {if m.layer>=i {m.layer+=1;}}
+            }
             if let Some(index)=&mut l.bone_track && *index>=i {*index+=1;}
             for c in l.keys.values_mut().flat_map(|k|&mut k.curves){
                 if let Some(b)=&mut c.bind && b.layer>=i {b.layer+=1;}
@@ -92,7 +211,14 @@ impl Document {
         self.version==1 && (1..=240).contains(&self.fps) && (1..=32768).contains(&self.width)
         && (1..=32768).contains(&self.height) && !self.scenes.is_empty() && self.scenes.iter().all(|s|{
             (1..=100000).contains(&s.frames) && !s.layers.is_empty() && s.layers.iter().all(|l|{
-                l.keys.first_key_value().map(|v|*v.0)==Some(1) && l.controls.first_key_value().map(|v|*v.0)==Some(1)
+                l.sdf.as_ref().is_none_or(|field| {
+                    let mut refs=HashSet::new();
+                    l.geometry && l.bone_track.is_none() && l.keys.values().all(|k|k.curves.is_empty())
+                    && field.members.len()<=sdf::MAX_COMPONENTS && (0.01..=1e6).contains(&field.radius)
+                    && (0.01..=16.).contains(&field.threshold) && (32..=256).contains(&field.detail)
+                    && field.members.iter().all(|m|refs.insert((m.layer,m.curve)) && (-16.0..=16.).contains(&m.weight)
+                        && s.layers.get(m.layer).is_some_and(|v|v.geometry && v.sdf.is_none()))
+                }) && l.keys.first_key_value().map(|v|*v.0)==Some(1) && l.controls.first_key_value().map(|v|*v.0)==Some(1)
                 && l.keys.keys().chain(l.controls.keys()).all(|&f|f<=s.frames)
                 && l.controls.values().all(|c|{
                     let mut seen=HashSet::new();
@@ -135,7 +261,7 @@ fn tint(a:[u8;3],b:[u8;3],t:f32)->[u8;3] {std::array::from_fn(|i|mix(a[i] as f32
 impl Layer {
     pub fn renders(&self)->bool {self.renderable.unwrap_or(self.geometry)}
     pub fn new(geometry:bool)->Self {
-        Self{bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,renderable:Some(geometry),fx_renderable:false,gate:5.,
+        Self{sdf:None,bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,renderable:Some(geometry),fx_renderable:false,gate:5.,gravity:Default::default(),
             scalar_channels:BTreeMap::new(),keys:BTreeMap::from([(1,Key::default())]),controls:BTreeMap::from([(1,Controls::default())])}
     }
     pub fn next_id(&self)->u64 {
@@ -227,10 +353,12 @@ impl Layer {
 // A seek backwards replays the forward trajectory, never integrates backwards.
 #[derive(Default)]
 pub struct Playback {
-    frame:u32,rig:Armature,display_rig:Armature,motion:pushup::Motion,pose:Pose,base:Pose,targets:Vec<stable_ik::Target>,state:stable_ik::Dynamics,
+    frame:u32,rig:Armature,display_rig:Armature,motion:pushup::Motion,pose:Pose,ik_pose:Pose,base:Pose,targets:Vec<stable_ik::Target>,state:stable_ik::Dynamics,joint_dynamics:stable_ik::JointDynamics,
 }
 impl Playback {
     // Only the first frame lacks a preceding timeline sample.
+    pub fn resolved_rotation(&self,joint:u64)->Option<f32>{self.rig.joint_effectors.iter().find(|e|e.joint==joint).map(|e|e.rotation)}
+    pub fn resolved_position(&self,joint:u64)->Option<Vec2>{self.rig.joint_effectors.iter().find(|e|e.joint==joint).map(|e|e.pos)}
     pub fn anchor_first(&self,l:&Layer,fx:&mut Controls) {
         if self.frame!=1 || self.pose.0.len()!=self.rig.bones.len() {return}
         fx.ik_start=Some(IkStart{key:l.key(1),angles:self.pose.0.iter().map(|j|j.angle).collect(),
@@ -238,12 +366,14 @@ impl Playback {
     }
 
     pub fn sample(&mut self,l:&Layer,f:u32)->(&Armature,&Pose) {self.sample_at_fps(l,f,24)}
-    pub fn sample_at_fps(&mut self,l:&Layer,f:u32,fps:u32)->(&Armature,&Pose) {
+    pub fn sample_at_fps(&mut self,l:&Layer,f:u32,fps:u32)->(&Armature,&Pose) {self.sample_resolved(l,f,fps,&BTreeMap::new())}
+    pub fn sample_resolved(&mut self,l:&Layer,f:u32,fps:u32,positions:&BTreeMap<u64,(Vec2,f32)>)->(&Armature,&Pose) {
         if self.frame>f {*self=Self::default();}
         while self.frame<f {
             self.frame+=1;
             let Key{mut rig,pose:base,..}=l.key(self.frame);
-            let controls=l.fx(self.frame);
+            let mut controls=l.fx(self.frame);
+            for e in &mut controls.items {if let Some(&(pos,turn))=positions.get(&e.joint){e.pos=pos;e.rotation+=turn;}}
             let mut targets:Vec<_>=controls.items.iter().filter(|v|v.strength>0. && rig.point(v.joint).is_some())
                 .map(|v|(v.joint,v.pos,v.strength,v.orient.then_some(v.rotation))).collect();
             targets.sort_by_key(|v|rig.bone_into(v.0).map_or(0,|b|rig.chain(b.id).len()));
@@ -252,6 +382,7 @@ impl Playback {
                 && self.targets.iter().map(|v|v.0).eq(targets.iter().map(|v|v.0));
             let dynamic=continuous && self.base==base;
             if !dynamic {self.state=Default::default();}
+            if !continuous {self.joint_dynamics=Default::default();}
             if controls.reset_history {self.targets.clear();}
             if self.frame==1 && let Some(anchor)=controls.ik_start.as_ref()
                 && anchor.gate==l.gate && anchor.key.rig==rig && anchor.key.pose==base
@@ -261,13 +392,15 @@ impl Playback {
                 let mut seed=rig.constrained_pose(&base).allowed(&rig);
                 for (j,&angle) in seed.0.iter_mut().zip(&anchor.angles) {j.angle=angle;}
                 stable_ik::restore_carriers(&rig,&mut seed,&anchor.targets);
-                self.pose=seed;
+                self.ik_pose=seed;
                 self.targets.clone_from(&anchor.targets);
             }
             let seeded=continuous || (self.frame==1 && !self.targets.is_empty());
             rig.joint_effectors=controls.items;
-            self.pose=stable_ik::solve_sample(&rig,&base,seeded.then_some(&self.pose),
+            self.ik_pose=stable_ik::solve_sample(&rig,&base,seeded.then_some(&self.ik_pose),
                 seeded.then_some(&self.targets[..]),&targets,l.gate,Vec2::ZERO,false,dynamic.then_some(&mut self.state));
+            self.pose=self.ik_pose.clone();
+            self.joint_dynamics.apply(&rig,&mut self.pose,l.gravity,fps as f32);
             self.display_rig=rig.clone();
             if !self.rig.bones.iter().map(|b|(b.id,b.parent,b.child,b.head,b.tail)).eq(rig.bones.iter().map(|b|(b.id,b.parent,b.child,b.head,b.tail))) {self.motion=Default::default();}
             let world=stable_ik::segments(&rig,&self.pose);
@@ -339,7 +472,7 @@ impl Layer {
                     c
                 });
                 curve.discrete=discrete;
-                let k=curve.keys.entry(f).or_insert_with(||motion::ScalarKey::new(value));k.value=value;
+                let k=curve.keys.entry(f).or_insert_with(||{let mut k=motion::ScalarKey::new(value);k.interpolation=motion::Interpolation::Bezier;k});k.value=value;
                 if discrete {k.interpolation=motion::Interpolation::Hold;curve.post=motion::PostExtrapolation::Hold;}
             }
         }

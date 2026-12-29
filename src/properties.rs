@@ -68,22 +68,29 @@ impl Editor {
             });
         }
         self.cache.resize_with(s.layers.len(),Playback::default);
+        let reserved_bone_names: std::collections::HashSet<String> = s.layers.iter().enumerate().flat_map(|(li, layer)| {
+            let selected = if li == self.layer { match self.pick { Some(Pick::Bone(id)) => Some(id), _ => None } } else { None };
+            layer.keys.values().flat_map(move |key| key.rig.bones.iter().filter(move |b| Some(b.id) != selected).map(|b| b.display_name()))
+        }).collect();
         let l=&mut s.layers[self.layer];
-        let title=format!("{} ({})",l.name,if l.geometry{"Geometry"}else{"Bone layer"});
+        let title=format!("{} ({})",l.name,if l.sdf.is_some(){"SDF"}else if l.geometry{"Geometry"}else{"Bone layer"});
         section(ui,"layer",Section::Rule,&title,None,|ui|{
             row(ui,"Name",|ui|{ui.text_edit_singleline(&mut l.name);});
             row(ui,"Renderable",|ui|{
                 if self.fx {ui.checkbox(&mut l.fx_renderable,"Enabled");}
                 else {let mut enabled=l.renders();if ui.checkbox(&mut enabled,"Enabled").changed(){l.renderable=Some(enabled);}}
             });
-            if l.geometry {
+            if l.geometry && l.sdf.is_none() {
                 ui.add_enabled_ui(!l.locked,|ui|{row(ui,"Delta Mush",|ui|{ui.checkbox(&mut l.delta_mush,"Enabled");});});
             }
             if !l.geometry {
                 row(ui,"IK solver",|ui|{ui.label("Stable");});
-                ui.add_enabled_ui(!l.locked,|ui|{row(ui,"Bend gate",|ui|{ui.add(egui::Slider::new(&mut l.gate,0.0..=30.).suffix("°"));});});
+                ui.add_enabled_ui(!l.locked,|ui|{row(ui,"Bend gate",|ui|{ui.add(egui::Slider::new(&mut l.gate,0.0..=30.).suffix("°"));});
+                    row(ui,"Gravity direction",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut l.gravity.direction).suffix("°"));});
+                    row(ui,"Gravity strength",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut l.gravity.strength).range(0.0..=100.).speed(0.01));});});
             }
         });
+        if l.sdf.is_some(){self.sdf_properties(ui);return}
         if l.geometry {if l.locked || !l.visible {ui.label("Show and unlock geometry to edit.");}else{self.native_properties(ui);}return}
         if l.locked && (!self.fx || l.fx_locked) {ui.label("Layer locked");return}
         if self.fx && l.fx_locked {ui.label("Effectors locked");return}
@@ -175,9 +182,15 @@ impl Editor {
         if let Some(j)=joint {
             let mut style=arm.joint_styles.get(&j).cloned().unwrap_or_default();
             let mut name=arm.joint_name(j);
-            row(ui,"Joint name",|ui|{if ui.text_edit_singleline(&mut name).changed(){style.name=name;}});
+            row(ui,"Joint name",|ui|{if ui.text_edit_singleline(&mut name).on_hover_text("Unique scene identifier: A-Z, a-z, _, then digits allowed").changed() && kc::armature::valid_rig_identifier(&name){style.name=name;}});
             let mut color=style.color.unwrap_or_else(||arm.bone_into(j).map_or([118,173,157],|b|b.color));
             row(ui,"Joint colour",|ui|{if ui.color_edit_button_srgb(&mut color).changed(){style.color=Some(color);}});
+            ui.add_enabled_ui(self.rest,|ui|{
+                ui.checkbox(&mut style.dynamic,"Dynamic");
+                row(ui,"Mass",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut style.mass).range(0.001..=10000.).speed(0.01));});
+                row(ui,"Stiffness",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut style.stiffness).range(0.0..=100.).speed(0.01));});
+                row(ui,"Damp",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut style.damp).range(0.0..=1.).speed(0.01));});
+            });
             let mut angle=if self.rest {style.rest_rotation}else{key.pose.joint_rotation(arm,j)};
             let before=angle;row(ui,"Joint rotation",|ui|degrees(ui,"",&mut angle));
             if style!=arm.joint_styles.get(&j).cloned().unwrap_or_default(){arm.joint_styles.insert(j,style);}
@@ -274,7 +287,7 @@ impl Editor {
             let joint_names=(arm.joint_name(arm.bones[index].parent),arm.joint_name(arm.bones[index].child));
             section(ui,"bone",Section::Band,&title,None,|ui|{
             let b=&mut arm.bones[index];
-            ui.horizontal(|ui|{ui.color_edit_button_srgb(&mut b.color);let mut name=b.display_name();if ui.text_edit_singleline(&mut name).changed(){b.name=name;}});
+            ui.horizontal(|ui|{ui.color_edit_button_srgb(&mut b.color);let mut name=b.display_name();if ui.text_edit_singleline(&mut name).on_hover_text("Unique scene identifier: A-Z, a-z, _, then digits allowed").changed() && kc::armature::valid_rig_identifier(&name) && !reserved_bone_names.contains(&name){b.name=name;}});
             ui.label(format!("{} → {}    {:.1} px",joint_names.0,joint_names.1,b.head.distance(b.tail)));
             let mut a=key.pose.angle(id);let start=a;
             if !self.rest {
