@@ -14,17 +14,26 @@ fn reserved_id(layers:&[Layer],index:usize)->u64 {
         .filter(|m|m.layer==index).map(|m|m.curve).max().unwrap_or(0)
 }
 fn cp(p:V,w:f64)->ControlPoint {ControlPoint::new(Point::new(p.x as f64,p.y as f64),w)}
-fn paint(p:&egui::Painter,pts:Vec<Pos2>,c:&Curve,z:f32,selected:bool) {
-    let color=|v:[u8;3]|C::from_rgba_unmultiplied(v[0],v[1],v[2],(c.opacity*255.) as u8);
-    if let Some(fill)=c.fill && c.path.is_periodic() {
-        let (v,t)=icons::triangulate(&pts);
-        let mut mesh=egui::Mesh::default();
-        for q in v {mesh.colored_vertex(q,color(fill));}
-        for [a,b,d] in t {mesh.add_triangle(a,b,d);}
-        p.add(egui::Shape::mesh(mesh));
-    }
-    if selected {p.add(egui::Shape::line(pts.clone(),Stroke::new(c.width*z+3.,T.selection)));}
-    if c.width>0. {p.add(egui::Shape::line(pts,Stroke::new(c.width*z,color(c.stroke))));}
+#[derive(Clone)]
+struct CurvePreview { path:NurbsPath, style:([u8;3],Option<[u8;3]>,f32,f32,kc::StrokeCap), scale:f32, pp:f32, clip:[i32;4], tiles:Vec<(Rect,egui::TextureHandle)> }
+fn paint(p:&egui::Painter,pts:Vec<Pos2>,c:&Curve,path:&NurbsPath,z:f32,origin:Pos2,selected:bool,cap:kc::StrokeCap,id:egui::Id)->Result<(),String> {
+    let pp=p.ctx().pixels_per_point();let scale=z*pp;
+    let r=p.clip_rect().translate(-origin.to_vec2());
+    let clip=[(r.left()*pp).floor() as i32,(r.top()*pp).floor() as i32,(r.right()*pp).ceil() as i32,(r.bottom()*pp).ceil() as i32];
+    let style=(c.stroke,c.fill,c.width,c.opacity,cap);
+    let old=p.ctx().data_mut(|d|d.get_temp::<CurvePreview>(id));
+    let preview=if let Some(v)=old.filter(|v|v.path==*path && v.style==style && v.scale==scale && v.pp==pp && v.clip==clip){v}else{
+        let mut tiles=Vec::new();
+        kc::curve_render::draw(c,path,cap,scale,clip,|x,y,im|{
+            let image=egui::ColorImage::from_rgba_premultiplied([im.width as usize,im.height as usize],&im.pixels);
+            let texture=p.ctx().load_texture("NURBS coverage",image,egui::TextureOptions::LINEAR);
+            tiles.push((Rect::from_min_size(pos2(x as f32/pp,y as f32/pp),vec2(im.width as f32/pp,im.height as f32/pp)),texture));
+        })?;
+        let v=CurvePreview{path:path.clone(),style,scale,pp,clip,tiles};p.ctx().data_mut(|d|d.insert_temp(id,v.clone()));v
+    };
+    if selected {p.add(egui::Shape::line(pts,Stroke::new(c.width*z+3.,T.selection)));}
+    for (rect,texture) in &preview.tiles {p.image(texture.id(),rect.translate(origin.to_vec2()),Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),C::WHITE);}
+    Ok(())
 }
 fn hit(pts:&[Pos2],m:Pos2,fill:bool,width:f32)->bool {
     let mut inside=false;
@@ -112,6 +121,14 @@ impl Editor {
             if ui.checkbox(&mut fill,"Fill").changed(){c.fill=fill.then_some([100,180,165]);}
             if let Some(f)=&mut c.fill {ui.color_edit_button_srgb(f);}
         });
+        if !closed && c.width>0. {
+            let mut cap=k.stroke_caps.get(&id).copied().unwrap_or_default();let before=cap;
+            ui.label("Stroke cap");
+            egui::ComboBox::from_id_salt(("stroke_cap",id)).selected_text(format!("{cap:?}")).show_ui(ui,|ui|{
+                for (label,value) in [("Butt",kc::StrokeCap::Butt),("Round",kc::StrokeCap::Round),("Square",kc::StrokeCap::Square)] {ui.selectable_value(&mut cap,value,label);}
+            });
+            if cap!=before{k.stroke_caps.insert(id,cap);}
+        }
         ui.add(egui::Slider::new(&mut c.opacity,0.0..=1.).text("Opacity"));
         ui.horizontal(|ui|{
             ui.add(DragValue::new(&mut n.parameter).range(0.001..=0.999).speed(0.002).prefix("u "));
@@ -143,14 +160,10 @@ impl Editor {
             else {ui.label("Click bone; click or box points. Shift shares, Ctrl removes.");}
         }
         let mut binding=c.bind.clone();
-        if binding.is_none() && let Some(i)=layer.bone_track.or_else(||layers.iter().position(|l|!l.geometry))
+        if binding.is_none() && let Some(i)=layer.bone_track.or_else(|| { let mut refs=layer.keys.values().flat_map(|k|&k.curves).filter_map(|c|c.bind.as_ref().map(|b|b.layer)); let i=refs.next()?; refs.all(|j|j==i).then_some(i) })
             && ui.button("Bind selection").clicked(){binding=Some(Bind{layer:i,..Default::default()});}
         if let Some(b)=&mut binding {
-            egui::ComboBox::from_id_salt("rig").selected_text(layers.get(b.layer).map_or("Missing",|l|l.name.as_str())).show_ui(ui,|ui|{
-                for (i,l) in layers.iter().enumerate().filter(|(_,l)|!l.geometry){
-                    if ui.selectable_value(&mut b.layer,i,&l.name).changed(){b.bone=None;b.radii.clear();b.capture_limits.clear();b.regions.clear();b.manual.clear();b.manual_source=None;}
-                }
-            });
+            ui.label(format!("Bones: {}",layers.get(b.layer).map_or("Missing",|l|l.name.as_str())));
             if let Some(l)=layers.get(b.layer){
                 let rig=l.key(self.frame).rig;
                 egui::ComboBox::from_id_salt("rigid").selected_text(b.bone.map_or("Auto weights".into(),|id|rig.bone(id).map_or("Missing bone".into(),|v|v.display_name()))).show_ui(ui,|ui|{
@@ -239,7 +252,7 @@ impl Editor {
             if ui.button("Unbind selection").clicked(){binding=None;}
         }
         if binding!=c.bind {for v in &mut k.curves {if n.ids.contains(&v.id){let mut next=binding.clone(); if v.id!=id {if let Some(b)=&mut next {b.manual.clear();b.manual_source=None;}} v.bind=next;}}}
-        if ui.button("Delete selected curves").clicked(){k.curves.retain(|v|!n.ids.contains(&v.id));n.ids.clear();n.cv=None;}
+        if ui.button("Delete selected curves").clicked(){k.curves.retain(|v|!n.ids.contains(&v.id));k.stroke_caps.retain(|id,_|!n.ids.contains(id));n.ids.clear();n.cv=None;}
         if k!=old {layers[self.layer].keys.insert(self.frame,k);}
     }
     pub(super) fn native_stage(&mut self,curve_hit:&mut Option<(usize,u64)>,ui:&mut Ui,r:&egui::Response,p:&egui::Painter,z:f32,screen:impl Fn(V)->Pos2,world:impl Fn(Pos2)->V) {
@@ -299,7 +312,7 @@ impl Editor {
                     if active {pick=Some(c.id);}
                     if select_curve {*curve_hit=Some((i,c.id));}
                 }
-                if !owned {paint(p,pts,c,z,selected);}
+                if !owned {let cap=if path.is_periodic(){kc::StrokeCap::Round}else{layers[i].keys.range(..=f).next_back().and_then(|(_,k)|k.stroke_caps.get(&c.id)).copied().unwrap_or_default()};if let Err(e)=paint(p,pts,c,path,z,screen(V::new(0.,0.)),selected,cap,egui::Id::new(("cn_curve",self.scene,i,c.id))){self.status=e;}}
                 else if selected && n.edit {p.add(egui::Shape::line(pts,Stroke::new(1.,T.selection)));}
                 // AC bone_tool::draw_selected_weights: inspect the bound geometry from the bone layer.
                 if self.rest && let Some(b)=&c.bind && b.layer==self.layer && let Some(rig_layer)=layers.get(b.layer) {
@@ -443,6 +456,7 @@ impl Editor {
                             let mut next=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
                             let mut copies=Vec::new();
                             for mut c in k.curves.iter().filter(|c|n.ids.contains(&c.id)).cloned(){
+                                if let Some(cap)=k.stroke_caps.get(&c.id).copied(){k.stroke_caps.insert(next,cap);}
                                 c.id=next;next+=1;
                                 let base=c.name.clone();let mut suffix=2;
                                 loop {let candidate=format!("{base}_{suffix}");if names.insert(candidate.clone()){c.name=candidate;break}suffix+=1;}

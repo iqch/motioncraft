@@ -121,8 +121,8 @@ fn export(doc:&Document,scene:usize,first:u32,last:u32,divisor:usize,quality:usi
             for px in pixels.chunks_exact_mut(3){px.copy_from_slice(&[105,89,89]);}
             let paths=kc::curves::frame_paths(layers,&mut cache,f,doc.fps,false,true);
             for item in kc::sdf::items(layers,&paths,true) {
-                    let (c,posed)=match item {
-                        kc::sdf::Item::Curve(_,c,path,false)=>(c,path),
+                    let (layer_index,c,posed)=match item {
+                        kc::sdf::Item::Curve(i,c,path,false)=>(i,c,path),
                         kc::sdf::Item::Curve(_,_,_,true)=>continue,
                         kc::sdf::Item::Field(index,field)=>{
                             field.draw(scale,[0,0,w as i32,h as i32],|x,y,tile|{
@@ -138,10 +138,15 @@ fn export(doc:&Document,scene:usize,first:u32,last:u32,divisor:usize,quality:usi
                             continue
                         }
                     };
-                    let n=(posed.controls().len().saturating_mul(64*ssaa)).clamp(128,16384);
-                    let pts:Vec<V>=(0..=n).filter_map(|i|posed.evaluate(i as f64/n as f64).ok().map(|p|V::new(p.x as f32,p.y as f32)*scale)).collect();
-                    if let Some(fill)=c.fill && c.path.is_periodic(){fill_mask(&pts,w,h,&mut mask);blend(&mut pixels,&mask,fill,c.opacity);}
-                    if c.width>0.{stroke_mask(&pts,c.width*scale,w,h,&mut mask);blend(&mut pixels,&mask,c.stroke,c.opacity);}
+                    let cap=if posed.is_periodic(){kc::StrokeCap::Round}else{layers[layer_index].keys.range(..=f).next_back().and_then(|(_,k)|k.stroke_caps.get(&c.id)).copied().unwrap_or_default()};
+                    kc::curve_render::draw(c,posed,cap,scale,[0,0,w as i32,h as i32],|x,y,tile|{
+                        for (dy,row) in tile.pixels.chunks_exact(tile.width as usize*4).enumerate(){
+                            let start=((y as usize+dy)*w+x as usize)*3;
+                            for (dst,src) in pixels[start..].chunks_exact_mut(3).zip(row.chunks_exact(4)){
+                                for ch in 0..3 {dst[ch]=src[ch].saturating_add(((dst[ch] as u16*(255-src[3] as u16)+127)/255) as u8);}
+                            }
+                        }
+                    }).map_err(|e|format!("{} · frame {f}: {e}",layers[layer_index].name))?;
             }
             // Render rig tracks independently of editor visibility and locks.
             for (i,l) in layers.iter().enumerate().filter(|(_,l)|!l.geometry && (l.renders() || l.fx_renderable)) {
@@ -263,11 +268,18 @@ fn fill_mask(pts:&[V],w:usize,h:usize,mask:&mut [u8]){
     }}
 }
 fn stroke_mask(pts:&[V],width:f32,w:usize,h:usize,mask:&mut [u8]){
+    stroke_mask_cap(pts,width,w,h,mask,kc::StrokeCap::Round);
+}
+fn stroke_mask_cap(pts:&[V],width:f32,w:usize,h:usize,mask:&mut [u8],cap:kc::StrokeCap){
     mask.fill(0);let r=width*0.5;
-    for e in pts.windows(2){let (a,b)=(e[0],e[1]);let v=b-a;let len=v.dot(v).max(1e-12);
+    let mut points=pts.to_vec();if cap!=kc::StrokeCap::Round {points.dedup_by(|a,b|a.distance(*b)<0.0001);}
+    if points.len()<2{return;}
+    let last=points.len()-1;
+    if cap==kc::StrokeCap::Square {let a=(points[1]-points[0]).normalized();let b=(points[last]-points[last-1]).normalized();points[0]=points[0]-a*r;points[last]=points[last]+b*r;}
+    for (index,e) in points.windows(2).enumerate(){let (a,b)=(e[0],e[1]);let v=b-a;let len=v.dot(v).max(1e-12);
         let x0=((a.x.min(b.x)-r).floor() as i64).clamp(0,w as i64) as usize;let x1=((a.x.max(b.x)+r).ceil() as i64).clamp(0,w as i64) as usize;
         let y0=((a.y.min(b.y)-r).floor() as i64).clamp(0,h as i64) as usize;let y1=((a.y.max(b.y)+r).ceil() as i64).clamp(0,h as i64) as usize;
-        for y in y0..y1{for x in x0..x1{for (i,(dx,dy)) in [(0.25,0.25),(0.75,0.25),(0.25,0.75),(0.75,0.75)].into_iter().enumerate(){let q=V::new(x as f32+dx,y as f32+dy)-a;let d=q-v*(q.dot(v)/len).clamp(0.,1.);if d.dot(d)<=r*r{mask[y*w+x]|=1<<i;}}}}
+        for y in y0..y1{for x in x0..x1{for (i,(dx,dy)) in [(0.25,0.25),(0.75,0.25),(0.25,0.75),(0.75,0.75)].into_iter().enumerate(){let q=V::new(x as f32+dx,y as f32+dy)-a;let t=q.dot(v)/len;if cap!=kc::StrokeCap::Round && ((index==0 && t<0.) || (index+1==last && t>1.)){continue;}let d=q-v*t.clamp(0.,1.);if d.dot(d)<=r*r{mask[y*w+x]|=1<<i;}}}}
     }
     for m in mask{*m=m.count_ones() as u8;}
 }

@@ -49,10 +49,6 @@ impl Editor {
         self.capture_properties(ui);
         let s=&mut self.doc.scenes[self.scene];
         section(ui,"tool",Section::Rule,if self.native.build{"Build NURBS"}else if self.native.edit{"Edit NURBS"}else if self.draw{"Bone tool"}else{"Selection tool"},None,|ui|{
-            row(ui,"Mode",|ui|{
-                if !self.native.build && ui.selectable_label(!self.rest,"Pose").clicked(){self.rest=false;self.draw=false;self.start=None;}
-                if ui.selectable_label(self.rest,"T-pose").clicked(){self.rest=true;self.start=None;}
-            });
             if self.draw {ui.small("Click to add joints. Right click to finish.");}
         });
         let last=s.layers.iter().flat_map(|l|l.keys.keys().chain(l.controls.keys()).chain(l.scalar_channels.values().flat_map(|c|c.keys.keys()))).copied().max().unwrap_or(1);
@@ -76,9 +72,23 @@ impl Editor {
         let title=format!("{} ({})",l.name,if l.sdf.is_some(){"SDF"}else if l.geometry{"Geometry"}else{"Bone layer"});
         section(ui,"layer",Section::Rule,&title,None,|ui|{
             row(ui,"Name",|ui|{ui.text_edit_singleline(&mut l.name);});
-            row(ui,"Renderable",|ui|{
-                if self.fx {ui.checkbox(&mut l.fx_renderable,"Enabled");}
-                else {let mut enabled=l.renders();if ui.checkbox(&mut enabled,"Enabled").changed(){l.renderable=Some(enabled);}}
+            row(ui,"Layer colour",|ui|{
+                let layer_colour=if self.fx{&mut l.fx_header_color}else{&mut l.header_color};
+                let mut tint=layer_colour.unwrap_or([128,128,128]);
+                if ui.color_edit_button_srgb(&mut tint).changed(){*layer_colour=Some(tint);}
+                if ui.add_enabled(layer_colour.is_some(),egui::Button::new("Reset")).clicked(){*layer_colour=None;}
+            });
+            row(ui,"Layer controls",|ui|{
+                let renderable=if self.fx{l.fx_renderable}else{l.renders()};
+                if ui.selectable_label(renderable,"R").on_hover_text("Renderable").clicked(){
+                    if self.fx{l.fx_renderable=!renderable;}else{l.renderable=Some(!renderable);}
+                }
+                if !self.fx && icon_button(ui,"Layer visibility",Some(l.visible),if l.visible{Icon::Eye}else{Icon::EyeOff}).clicked(){l.visible=!l.visible;}
+                let locked=if self.fx{l.fx_locked}else{l.locked};
+                if icon_button(ui,"Layer lock",Some(locked),if locked{Icon::Lock}else{Icon::Unlock}).clicked(){
+                    if self.fx{l.fx_locked=!locked;}else{l.locked=!locked;}
+                    self.drag=None;self.timeline_drag=None;
+                }
             });
             if l.geometry && l.sdf.is_none() {
                 ui.add_enabled_ui(!l.locked,|ui|{row(ui,"Delta Mush",|ui|{ui.checkbox(&mut l.delta_mush,"Enabled");});});
@@ -176,10 +186,7 @@ impl Editor {
                 self.pick=Some(Pick::Fx(j));
             }
             });
-            });
-        }else{ui.label("B — Bone tool. Select a joint to add an effector.");}
-        if l.locked {if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);self.fx=true;}return}
-        if let Some(j)=joint {
+            if !l.locked {
             let mut style=arm.joint_styles.get(&j).cloned().unwrap_or_default();
             let mut name=arm.joint_name(j);
             row(ui,"Joint name",|ui|{if ui.text_edit_singleline(&mut name).on_hover_text("Unique scene identifier: A-Z, a-z, _, then digits allowed").changed() && kc::armature::valid_rig_identifier(&name){style.name=name;}});
@@ -265,7 +272,10 @@ impl Editor {
                 }
             }
             if let Some(v)=value {arm.pushups.insert(j,v);}else{arm.pushups.remove(&j);}
-        }
+            }
+            });
+        }else{ui.label("B — Bone tool. Select a joint to add an effector.");}
+        if l.locked {if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);self.fx=true;}return}
         if self.selected_bones.len()>1 {
             section(ui,"multi_bones",Section::Band,"Selected bones",None,|ui|{
                 ui.label(format!("{} bones",self.selected_bones.len()));
@@ -283,6 +293,7 @@ impl Editor {
             let index=arm.bones.iter().position(|b|b.id==id).unwrap();
             let root=arm.bone_into(arm.bones[index].parent).is_none();
             let driven=arm.angle_driven(id,&controls.items);
+            let spring_blocked=controls.items.iter().any(|e|arm.branch(arm.bones[index].child).contains(&e.joint));
             let title=format!("{} (Bone)",arm.bones[index].display_name());
             let joint_names=(arm.joint_name(arm.bones[index].parent),arm.joint_name(arm.bones[index].child));
             section(ui,"bone",Section::Band,&title,None,|ui|{
@@ -318,6 +329,32 @@ impl Editor {
                 ui.weak("Motion Editor keys override the corresponding base values in Pose.");
             }
             limits(ui,"Angle limits",&mut b.limits,true);
+            let mut springs=!l.muted_bone_springs.contains(&id);
+            row(ui,"Bone spring",|ui|{
+                if ui.checkbox(&mut springs,"Enable").on_hover_text("Only this bone, across all keys. Keeps strength and damping.").changed(){
+                    if springs {l.muted_bone_springs.remove(&id);} else {l.muted_bone_springs.insert(id);}
+                }
+            });
+            let active=springs;
+            let mut sp=key.bone_springs.get(&id).copied().unwrap_or_default();
+            ui.add_enabled_ui(self.rest,|ui|{
+                for (label,value,hint) in [
+                    ("Spring",&mut sp.strength,"Axial stiffness. Higher values resist length changes. Zero locks the rest length."),
+                    ("Damping",&mut sp.damping,"Damping along the bone. 100% locks its rest length.")
+                ] {
+                    row(ui,label,|ui|{
+                        let mut percent=*value*100.;
+                        if ui.add(crate::numeric_drag::DragValue::new(&mut percent).speed(0.5).range(0.0..=100.).suffix(" %")).on_hover_text(hint).changed(){
+                            *value=percent/100.;
+                        }
+                    });
+                }
+            });
+            if sp==kc::stable_ik::BoneSpring::default(){key.bone_springs.remove(&id);}else{key.bone_springs.insert(id,sp);}
+            if sp.strength>0. && sp.damping<1. && active && !spring_blocked {
+                ui.weak("Axial spring · 65–150% of rest length");
+            }
+            if sp.strength>0. && sp.damping<1. && active && spring_blocked {ui.weak("Effector controls this chain. Bone spring suspended.");}
             if a!=start {key.pose.set(id,b.allow(a));}
             if root {
                 let parent=b.parent;
@@ -351,7 +388,7 @@ impl Editor {
             if let Some(i)=remove {arm.angle_links.remove(i);}
             });
             if self.rest && !arm.bones.iter().any(|v|v.parent==arm.bones[index].child) && ui.button("Delete leaf bone").clicked(){
-                arm.bones.remove(index);arm.angle_links.retain(|v|v.first!=id && v.second!=id);
+                key.bone_springs.remove(&id);arm.bones.remove(index);arm.angle_links.retain(|v|v.first!=id && v.second!=id);
                 key.pose.0.retain(|v|v.bone!=id);
                 controls.items.retain(|e|arm.point(e.joint).is_some());self.pick=None;self.selected_bones.clear();self.start=None;
             }

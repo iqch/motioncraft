@@ -54,6 +54,7 @@ impl Editor {
                 capture_map.push((old,b.id,length,false));key.rig.bones.push(b);
             }
             for mut link in key.rig.angle_links.clone(){if let (Some(&a),Some(&b),Some(&j))=(ids.get(&link.first),ids.get(&link.second),nodes.get(&link.joint)){link.first=a;link.second=b;link.joint=j;link.rest_angle=-link.rest_angle;key.rig.angle_links.push(link);}}
+            for (&old,&new) in &ids {if l.muted_bone_springs.contains(&old){l.muted_bone_springs.insert(new);}if let Some(sp)=key.bone_springs.get(&old).copied(){key.bone_springs.insert(new,sp);}}
             selected=ids[&id];
         }else{
             let length=root.head.distance(root.tail);if length<0.02{return}
@@ -411,6 +412,7 @@ impl Editor {
                         for (&old,&new) in &nodes {if let Some(style)=key.rig.joint_styles.get(&old).cloned(){key.rig.joint_styles.insert(new,style);}}
                         for mut b in originals {let old=b.id;let name=b.display_name();b.id=ids[&old];b.parent=nodes.get(&b.parent).copied().unwrap_or(b.parent);b.child=nodes[&b.child];b.name=unique_name(&mut names,name);key.rig.bones.push(b);}
                         for mut link in key.rig.angle_links.clone(){if let (Some(&a),Some(&b),Some(&joint))=(ids.get(&link.first),ids.get(&link.second),nodes.get(&link.joint)){link.first=a;link.second=b;link.joint=joint;key.rig.angle_links.push(link);}}
+                        for (&old,&new) in &ids {if l.muted_bone_springs.contains(&old){l.muted_bone_springs.insert(new);}if let Some(sp)=key.bone_springs.get(&old).copied(){key.bone_springs.insert(new,sp);}}
                         for mut angle in key.pose.0.clone(){if let Some(&id)=ids.get(&angle.bone){angle.bone=id;key.pose.0.push(angle);}}
                         let root=nodes[&j];duplicate=Some((root,nodes.values().copied().collect()));self.pick=Some(Pick::Joint(root));
                         l.keys.insert(bone_frame,key.clone());

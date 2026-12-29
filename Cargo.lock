@@ -76,7 +76,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -656,7 +656,7 @@ dependencies = [
 [[package]]
 name = "craft-motion"
 version = "0.1.0"
-source = "git+https://github.com/iqch/craft-motion?branch=main#47d690e58165f75da397cfecc1ba11332ef26d80"
+source = "git+https://github.com/iqch/craft-motion?branch=main#a47d894f431d81d9a328f71993894080cf3487af"
 dependencies = [
  "craft-nurbs",
  "rayon",
@@ -667,7 +667,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#dcff8349f9ce0941d21f59422e013a2bf89438bf"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#d636e6a816cd058eb5e41f0b83aea6e0b4225ce7"
 dependencies = [
  "craft-nurbs-color",
  "craft-nurbs-geom",
@@ -683,7 +683,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-color"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#dcff8349f9ce0941d21f59422e013a2bf89438bf"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#d636e6a816cd058eb5e41f0b83aea6e0b4225ce7"
 dependencies = [
  "craft-cms",
  "craft-color-ui",
@@ -698,7 +698,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-geom"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#dcff8349f9ce0941d21f59422e013a2bf89438bf"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#d636e6a816cd058eb5e41f0b83aea6e0b4225ce7"
 dependencies = [
  "craft-nurbs-math",
  "kurbo 0.13.2",
@@ -709,7 +709,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-math"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#dcff8349f9ce0941d21f59422e013a2bf89438bf"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#d636e6a816cd058eb5e41f0b83aea6e0b4225ce7"
 dependencies = [
  "kurbo 0.13.2",
  "serde",
@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "craft-nurbs-pathops"
 version = "0.23.0"
-source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#dcff8349f9ce0941d21f59422e013a2bf89438bf"
+source = "git+https://github.com/iqch/craft-nurbs.git?branch=main#d636e6a816cd058eb5e41f0b83aea6e0b4225ce7"
 dependencies = [
  "craft-nurbs-geom",
  "kurbo 0.13.2",
@@ -1148,7 +1148,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2659,7 +2659,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3125,7 +3125,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3138,7 +3138,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3446,7 +3446,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

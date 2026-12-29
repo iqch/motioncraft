@@ -1,3 +1,4 @@
+pub mod curve_render;
 pub mod motion;
 pub mod curves;
 pub mod sdf;
@@ -8,8 +9,15 @@ fn is_false(v:&bool)->bool {!*v}
 use serde::{Serialize,Deserialize};
 use std::collections::{BTreeMap,HashSet};
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+pub enum StrokeCap { Butt, #[default] Round, Square }
 #[derive(Clone,Default,PartialEq,Serialize,Deserialize)]
-pub struct Key {#[serde(default,skip_serializing_if="Vec::is_empty")] pub curves:Vec<curves::Curve>,pub rig:Armature,pub pose:Pose,pub tween:bool,#[serde(default,skip_serializing_if="Option::is_none")] pub motion:Option<motion::MotionCurve>,#[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub motion_channels:BTreeMap<String,motion::MotionCurve>}
+pub struct Key {
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub stroke_caps:BTreeMap<u64,StrokeCap>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub bone_springs:BTreeMap<u64,stable_ik::BoneSpring>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")] pub curves:Vec<curves::Curve>,pub rig:Armature,pub pose:Pose,pub tween:bool,#[serde(default,skip_serializing_if="Option::is_none")] pub motion:Option<motion::MotionCurve>,#[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub motion_channels:BTreeMap<String,motion::MotionCurve>}
 #[derive(Clone,Default,PartialEq,Serialize,Deserialize)]
 pub struct Controls {
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub pins:BTreeMap<u64,CurvePin>,
@@ -29,6 +37,12 @@ pub struct IkStart {
 }
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
 pub struct Layer {
+    #[serde(default)]
+    pub children_collapsed:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub header_color:Option<[u8;3]>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub fx_header_color:Option<[u8;3]>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub sdf:Option<sdf::Sdf>,
     /// Index of the bone track owned by this geometry layer, independent of curve overrides.
@@ -37,6 +51,8 @@ pub struct Layer {
     #[serde(default="default_delta_mush")]
     pub delta_mush:bool,
     pub name:String,pub geometry:bool,pub visible:bool,pub locked:bool,pub gate:f32,
+    #[serde(default,skip_serializing_if="std::collections::BTreeSet::is_empty")]
+    pub muted_bone_springs:std::collections::BTreeSet<u64>,
     #[serde(default)] pub gravity:stable_ik::Gravity,
     #[serde(default)]
     pub fx_locked:bool,
@@ -131,7 +147,7 @@ impl Scene {
         changed
     }
 
-    /// Connected ownership groups; shared rigs keep all their owners together.
+    /// Connected ownership groups, with at most one geometry owner per rig.
     pub fn layer_groups(&self)->Vec<Vec<usize>> {
         let mut roots:Vec<usize>=(0..self.layers.len()).collect();
         for (i,l) in self.layers.iter().enumerate() {
@@ -174,6 +190,17 @@ impl Scene {
         let i=refs.next()?;
         refs.all(|j|j==i).then_some(i)
     }
+    /// Reject ambiguous ownership rather than silently discarding existing weights.
+    pub fn exclusive_tracks(&self)->bool {
+        let mut owners=HashSet::new();
+        self.layers.iter().enumerate().all(|(i,l)| {
+            if !l.geometry {return true;}
+            let track=self.assigned_track(i);
+            l.bone_track.is_none_or(|j|Some(j)==track)
+                && track.is_none_or(|j|owners.insert(j))
+                && l.keys.values().flat_map(|k|&k.curves).all(|c|c.bind.as_ref().is_none_or(|b|Some(b.layer)==track))
+        })
+    }
     pub fn ensure_track(&mut self,host:usize)->usize{
         if !self.layers[host].geometry {return host}
         if let Some(i)=self.assigned_track(host) {
@@ -210,7 +237,7 @@ impl Document {
     pub fn valid(&self)->bool {
         self.version==1 && (1..=240).contains(&self.fps) && (1..=32768).contains(&self.width)
         && (1..=32768).contains(&self.height) && !self.scenes.is_empty() && self.scenes.iter().all(|s|{
-            (1..=100000).contains(&s.frames) && !s.layers.is_empty() && s.layers.iter().all(|l|{
+            (1..=100000).contains(&s.frames) && s.exclusive_tracks() && !s.layers.is_empty() && s.layers.iter().all(|l|{
                 l.sdf.as_ref().is_none_or(|field| {
                     let mut refs=HashSet::new();
                     l.geometry && l.bone_track.is_none() && l.keys.values().all(|k|k.curves.is_empty())
@@ -261,12 +288,12 @@ fn tint(a:[u8;3],b:[u8;3],t:f32)->[u8;3] {std::array::from_fn(|i|mix(a[i] as f32
 impl Layer {
     pub fn renders(&self)->bool {self.renderable.unwrap_or(self.geometry)}
     pub fn new(geometry:bool)->Self {
-        Self{sdf:None,bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,renderable:Some(geometry),fx_renderable:false,gate:5.,gravity:Default::default(),
+        Self{children_collapsed:false,header_color:None,fx_header_color:None,sdf:None,bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,renderable:Some(geometry),fx_renderable:false,gate:5.,muted_bone_springs:Default::default(),gravity:Default::default(),
             scalar_channels:BTreeMap::new(),keys:BTreeMap::from([(1,Key::default())]),controls:BTreeMap::from([(1,Controls::default())])}
     }
     pub fn next_id(&self)->u64 {
         self.keys.values().flat_map(|k|k.rig.bones.iter().map(|b|b.id.max(b.child).max(b.parent)))
-            .chain(self.controls.values().flat_map(|c|c.items.iter().map(|e|e.joint))).max().unwrap_or(0)+1
+            .chain(self.controls.values().flat_map(|c|c.items.iter().map(|e|e.joint))).chain(self.muted_bone_springs.iter().copied()).max().unwrap_or(0)+1
     }
     pub fn edit_frame(&self,f:u32,rest:bool)->u32 {
         if rest && !self.geometry {self.keys.range(..=f).next_back().map(|(&n,_)|n).unwrap_or(f)}else{f}
@@ -371,7 +398,10 @@ impl Playback {
         if self.frame>f {*self=Self::default();}
         while self.frame<f {
             self.frame+=1;
-            let Key{mut rig,pose:base,..}=l.key(self.frame);
+            let Key{mut rig,pose:base,mut bone_springs,..}=l.key(self.frame);
+            if !l.muted_bone_springs.is_empty() {
+                bone_springs.retain(|id,_|!l.muted_bone_springs.contains(id));
+            }
             let mut controls=l.fx(self.frame);
             for e in &mut controls.items {if let Some(&(pos,turn))=positions.get(&e.joint){e.pos=pos;e.rotation+=turn;}}
             let mut targets:Vec<_>=controls.items.iter().filter(|v|v.strength>0. && rig.point(v.joint).is_some())
@@ -400,7 +430,11 @@ impl Playback {
             self.ik_pose=stable_ik::solve_sample(&rig,&base,seeded.then_some(&self.ik_pose),
                 seeded.then_some(&self.targets[..]),&targets,l.gate,Vec2::ZERO,false,dynamic.then_some(&mut self.state));
             self.pose=self.ik_pose.clone();
-            self.joint_dynamics.apply(&rig,&mut self.pose,l.gravity,fps as f32);
+            if bone_springs.is_empty() {
+                self.joint_dynamics.apply(&rig,&mut self.pose,l.gravity,fps as f32);
+            }else{
+                self.joint_dynamics.apply_axial(&rig,&mut self.pose,l.gravity,fps as f32,&bone_springs);
+            }
             self.display_rig=rig.clone();
             if !self.rig.bones.iter().map(|b|(b.id,b.parent,b.child,b.head,b.tail)).eq(rig.bones.iter().map(|b|(b.id,b.parent,b.child,b.head,b.tail))) {self.motion=Default::default();}
             let world=stable_ik::segments(&rig,&self.pose);

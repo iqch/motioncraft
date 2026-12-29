@@ -47,7 +47,7 @@ struct Editor {
     request_bones:bool,
     native:native_tool::Native,
     doc:Document,path:Option<PathBuf>,dirty:bool,status:String,
-    scene:usize,layer:usize,fx:bool,frame:u32,playing:Option<Instant>,cache:Vec<Playback>,
+    scene:usize,layer:usize,fx:bool,frame:u32,playing:Option<Instant>,restore_rest_after_play:bool,cache:Vec<Playback>,
     fx_menu:Option<(usize,usize,u32,u64)>, pin_pick:Option<(usize,usize,u32,u64)>,
     bone_menu:Option<(usize,usize,u32,u64)>, mirror_pick:Option<(usize,usize,u32,u64)>,
     rest:bool,draw:bool,start:Option<(u64,V)>,pick:Option<Pick>,selected_bones:Vec<u64>,drag:Option<stage::Drag>,
@@ -55,10 +55,23 @@ struct Editor {
     once:bool,grid_width:f32,scroll:f32,cell:f32,row_offset:usize,undo:Vec<Document>,redo:Vec<Document>,group:bool,zoom:f32,pan:egui::Vec2,
 }
 impl Editor {
+    fn restore_play_mode(&mut self) {
+        if self.playing.is_none() && std::mem::take(&mut self.restore_rest_after_play) {self.rest=true;}
+    }
+    fn stop_play(&mut self) {
+        self.playing=None;
+        self.restore_play_mode();
+    }
+    fn toggle_rest(&mut self) {
+        if self.native.has_draft(){self.status="Finish the current NURBS first".into();return;}
+        let next=!self.rest;
+        self.reset_selection();
+        self.rest=next;
+    }
     fn reset_selection(&mut self) {
         self.timeline_keys.clear();self.timeline_drag=None;self.bone_menu=None;self.mirror_pick=None;self.fx_menu=None;self.pin_pick=None;
         self.native=Default::default();
-        self.pick=None;self.selected_bones.clear();self.start=None;self.drag=None;self.draw=false;self.playing=None;
+        self.pick=None;self.selected_bones.clear();self.start=None;self.drag=None;self.draw=false;self.stop_play();
     }
     fn bone_tool(&mut self) {
         let scene=&mut self.doc.scenes[self.scene];
@@ -74,11 +87,11 @@ impl Editor {
         }
         self.native=Default::default();
         self.start=match self.pick {Some(Pick::Joint(id))=>self.doc.scenes[self.scene].layers[self.layer].key(self.frame).rig.point(id).map(|p|(id,p)),_=>None};
-        self.drag=None;self.playing=None;self.draw=true;self.rest=true;self.fx=false;
+        self.drag=None;self.stop_play();self.draw=true;self.rest=true;self.fx=false;
     }
     fn confirm_action(&mut self,ctx:&egui::Context) {
         if self.pending.is_none(){return}
-        self.playing=None;
+        self.stop_play();
         let mut go=!self.dirty && !self.native.has_draft();
         if !go {
             let mut save=false;
@@ -139,11 +152,15 @@ impl Editor {
             Ok(mut doc) if doc.valid()=>{
                 kc::curves::upgrade_pins(&mut doc);
                 let mut renamed=false;
-                for scene in &mut doc.scenes {renamed |= scene.unique_bone_names();renamed |= scene.unique_curve_names();}
+                for scene in &mut doc.scenes {
+                    for i in 0..scene.layers.len() {if scene.layers[i].geometry && scene.layers[i].bone_track.is_none() {let track=scene.assigned_track(i);scene.layers[i].bone_track=track;renamed |= track.is_some();}}
+                    renamed |= scene.unique_bone_names();renamed |= scene.unique_curve_names();
+                }
                 *self=Self{doc,path,recents:std::mem::take(&mut self.recents),frame:1,zoom:1.,..Default::default()};
                 self.remember_file();
                 self.dirty=renamed;
             }
+            Ok(doc) if doc.scenes.iter().any(|s|!s.exclusive_tracks())=>self.status="Invalid Bones ownership: each rig must belong to only one Geometry layer".into(),
             Ok(_)=>self.status="Invalid scene, skeleton or format version".into(),
             Err(e)=>self.status=e,
         }
@@ -211,7 +228,7 @@ impl Editor {
                 if ui.button("Scene").clicked(){self.undo.push(self.doc.clone());self.redo.clear();self.scene=self.doc.scenes.len();self.doc.scenes.push(Scene::new(self.scene+1));self.frame=1;self.layer=0;self.fx=false;self.reset_selection();self.cache.clear();self.dirty=true;ui.close();}
             });
             ui.menu_button("Modify",|ui|{
-                if ui.checkbox(&mut self.rest,"T-pose").changed(){self.reset_selection();ui.close();}
+                if ui.selectable_label(self.rest,"T-pose    T").clicked(){self.toggle_rest();ui.close();}
             });
             ui.menu_button("Control",|ui|{
                 let play=ui.button("Play / Stop");
@@ -253,6 +270,7 @@ impl eframe::App for Editor {
         let ctx=ui.ctx().clone();
         // Capture focus before text editors can surrender it on Enter.
         let keyboard_owned=ctx.egui_wants_keyboard_input();
+        let mode_before=self.rest;
         if self.frame==0 {self.frame=1;self.zoom=1.;}
         if self.allow_close {return}
         if ctx.input(|i|i.viewport().close_requested()) {
@@ -260,7 +278,12 @@ impl eframe::App for Editor {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if self.pending.is_none(){self.pending=Some(Pending::Quit);}
         }
+        self.restore_play_mode();
         if self.pending.is_some(){ui.disable();}
+        let graph_focus=ctx.data(|d|d.get_temp::<egui::Id>(egui::Id::unique("kc_graph_focus"))).is_some_and(|id|ctx.memory(|m|m.has_focus(id)));
+        if self.pending.is_none() && (!keyboard_owned || graph_focus) && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::T)) {
+            self.toggle_rest();ctx.request_repaint();
+        }
         if self.pending.is_none() && !self.native.build && !ctx.egui_wants_keyboard_input() && ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.reset_selection();}
         egui::Panel::top("file").frame(egui::Frame::NONE.fill(T.chrome)).show(ui,|ui|self.files(ui));
         let before=self.doc.clone();
@@ -277,11 +300,9 @@ impl eframe::App for Editor {
             if buttons::tool(ui,Icon::Bone,self.draw,"Bone tool (B)").clicked(){self.bone_tool();}
             if buttons::tool(ui,Icon::Nurbs,self.native.build,"Build NURBS (N)").clicked(){self.activate_native(true);}
             if buttons::tool(ui,Icon::NurbsEdit,self.native.edit,"Edit NURBS (Shift+N)").clicked(){self.activate_native(false);}
-            let (rect,response)=ui.allocate_exact_size(vec2(theme::TOOL_BUTTON,theme::TOOL_BUTTON),Sense::click());
-            if response.hovered(){ui.painter().rect_filled(rect,T.rc(),T.header);}
-            egui::Image::new(egui::include_image!("../assets/icons/sdf.svg")).fit_to_exact_size(vec2(theme::TOOL_ICON,theme::TOOL_ICON)).tint(if response.hovered(){T.icon_hot}else{T.icon}).paint_at(ui,Rect::from_center_size(rect.center(),vec2(theme::TOOL_ICON,theme::TOOL_ICON)));
-            if response.on_hover_text("Создать SDF · Create SDF from selected NURBS").clicked(){self.create_sdf();}
+            if buttons::tool(ui,Icon::Sdf,false,"Создать SDF · Create SDF from selected NURBS").clicked(){self.create_sdf();}
             ui.separator();
+            if buttons::tool(ui,Icon::Pose,self.rest,"T-pose (T)").clicked(){self.toggle_rest();ctx.request_repaint();}
             if buttons::tool(ui,Icon::Zoom,false,"Fit in Window").clicked(){self.zoom=1.;self.pan=egui::Vec2::ZERO;}
         });
         // Resolve pinned targets before Properties samples the current pose.
@@ -298,6 +319,7 @@ impl eframe::App for Editor {
             egui::ScrollArea::vertical().show(ui,|ui|self.properties(ui));
         });
         for (layer,old) in self.doc.scenes[self.scene].layers.iter_mut().zip(&properties_before.scenes[self.scene].layers){layer.finish_user_edit(old,self.frame,self.rest);}
+        self.restore_play_mode();
         // Keep the divider independent of the minimum size requested by timeline widgets.
         let height_id=egui::Id::unique("kc_timeline_height");
         let max_height=(ui.available_height()-100.).max(1.);
@@ -318,7 +340,15 @@ impl eframe::App for Editor {
             }
             let id=egui::Id::unique("kc_motion_tab");
             let mut motion=ctx.data(|d|d.get_temp::<bool>(id)).unwrap_or(false);
-            ui.horizontal(|ui|{ui.selectable_value(&mut motion,false,"Timeline");ui.selectable_value(&mut motion,true,"Motion Editor");});
+            let base=T.panel;
+            let header=self.doc.scenes.get(self.scene).and_then(|s|s.layers.get(self.layer)).and_then(|l|if self.fx{l.fx_header_color}else{l.header_color}).map_or(base,|tint|{
+                let mix=|a:u8,b:u8|(0.7*a as f32+0.3*b as f32).round() as u8;
+                C::from_rgb(mix(base.r(),tint[0]),mix(base.g(),tint[1]),mix(base.b(),tint[2]))
+            });
+            egui::Frame::NONE.fill(header).show(ui,|ui|{
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui|{ui.selectable_value(&mut motion,false,"Timeline");ui.selectable_value(&mut motion,true,"Motion Editor");});
+            });
             ctx.data_mut(|d|d.insert_temp(id,motion));
             let body=Rect::from_min_max(ui.cursor().min,panel_rect.max);
             let mut child=ui.new_child(egui::UiBuilder::new().max_rect(body));
@@ -327,6 +357,7 @@ impl eframe::App for Editor {
             if motion {self.motion_editor(&mut child);} else {self.timeline(&mut child);}
             ui.allocate_rect(body,Sense::hover());
         });
+        self.restore_play_mode();
         if before!=self.doc {self.cache.clear();}
         let stage_before=self.doc.clone();
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(T.pasteboard)).show(ui,|ui|self.stage(ui));
@@ -338,12 +369,14 @@ impl eframe::App for Editor {
                 if self.undo.len()>=64 {self.undo.remove(0);}
                 self.undo.push(before);
             }
-            self.group=down;self.redo.clear();self.dirty=true;self.cache.clear();self.playing=None;
+            self.group=down;self.redo.clear();self.dirty=true;self.cache.clear();self.stop_play();
             self.status.clear();ctx.request_repaint();
         }
         if !down {self.group=false;self.drag=None;}
+        self.restore_play_mode();
         self.confirm_action(&ctx);
         self.video_dialog(&ctx);
+        if mode_before!=self.rest {ctx.request_repaint();}
         let file=self.path.as_ref().and_then(|p|p.file_name()).and_then(|p|p.to_str()).unwrap_or("Untitled");
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("MotionCraft   /   {file}{}   [{}]",if self.dirty{" *"}else{""},include_str!("../REVISION").trim())));
     }
