@@ -85,6 +85,9 @@ impl Editor {
         let p=p.with_clip_rect(r.rect.intersect(ui.clip_rect()));
         let size=vec2(self.doc.width as f32,self.doc.height as f32);
         let fit=(r.rect.width()/size.x).min(r.rect.height()/size.y)*0.93;
+        let fit=if self.doc.scenes[self.scene].regions.iter().any(|b|!b.hidden){
+            fit.min((r.rect.height()-44.).max(1.)/size.y).min((r.rect.width()-16.).max(1.)/size.x)
+        }else{fit};
         let center=r.rect.center();
         if r.dragged_by(egui::PointerButton::Middle) {self.pan+=ui.input(|i|i.pointer.delta());}
         if let Some(pt)=r.hover_pos(){
@@ -253,7 +256,7 @@ impl Editor {
             for (b,&(a,t)) in arm.bones.iter().zip(&segs){
                 for (id,v) in [(b.parent,a),(b.child,t)] {
                     let q=screen(v);
-                    if effects.items.iter().any(|e|e.joint==id){p.circle_stroke(q,8.,Stroke::new(1.6,joint_color(id)));}
+                    if !l.fx_hidden && effects.items.iter().any(|e|e.joint==id){p.circle_stroke(q,8.,Stroke::new(1.6,joint_color(id)));}
                     if active && self.pick==Some(Pick::Joint(id)){
                         p.circle_stroke(q,8.,Stroke::new(1.5,C::WHITE));
                         let h=q+vec2(24.,0.);
@@ -266,7 +269,7 @@ impl Editor {
                     }
                 }
             }
-            for e in &effects.items {
+            for e in effects.items.iter().filter(|_|!l.fx_hidden) {
                 let Some(j)=pt(e.joint) else{continue};
                 let q=screen(if self.rest {e.pos}else{self.cache[i].resolved_position(e.joint).unwrap_or(e.pos)});let radius=(10.*e.scale*z).max(5.);
                 if self.rest && let Some(pin)=effects.pins.get(&e.joint)
@@ -281,7 +284,11 @@ impl Editor {
                 if !self.rest && q.distance(j)>2. {p.line_segment([j,q],Stroke::new(1.,c.gamma_multiply(0.7)));}
                 for d in [v,v.rot90()] {p.line_segment([q-d,q+d],Stroke::new(2.,c));}
                 
-                if active && self.pick==Some(Pick::Fx(e.joint)){p.rect_stroke(Rect::from_center_size(q,vec2(radius,radius)*2.),0.,Stroke::new(1.,T.selection),egui::StrokeKind::Outside);p.circle(q,4.,C::WHITE,Stroke::new(1.,T.ink));}
+                if active && self.pick==Some(Pick::Fx(e.joint)) {
+                    let side=radius.max(9.)*2.0+4.0;
+                    let bounds=Rect::from_center_size(q,vec2(side,side));
+                    p.rect_stroke(bounds,0.,Stroke::new(2.,T.selection),egui::StrokeKind::Outside);
+                }
                 if !l.fx_locked && (!self.rest || r.secondary_clicked() || (active && (self.fx || l.locked) && !self.draw))
                     && let Some(m)=mouse && (m.distance(q)<9. || distance(m,q-v,q+v)<5. || distance(m,q-v.rot90(),q+v.rot90())<5.) {
                     // Keep the active rig when several targets overlap.
@@ -289,6 +296,8 @@ impl Editor {
                 }
             }
         }
+        regions::stage_marks(&p,stage,&self.doc.scenes[self.scene],f);
+        if self.doc.scenes[self.scene].protected(f as f32){return}
         // Capture grips take precedence over posing and joint hit tests.
         if let Some(h)=capture_handle {hit=Some(Pick::Bone(h.bone));}
         if capture_handle.is_some() {rotation_handle=None;push_handle=None;}
@@ -342,10 +351,10 @@ impl Editor {
         }
         if r.secondary_clicked(){
             self.draw=false;self.start=None;
-            self.fx_menu=if !l.fx_locked && l.visible {match hit{Some(Pick::Fx(id))=>Some((self.scene,self.layer,f,id)),_=>None}}else{None};
+            self.fx_menu=if !l.fx_hidden && !l.fx_locked && l.visible {match hit{Some(Pick::Fx(id))=>Some((self.scene,self.layer,f,id)),_=>None}}else{None};
             self.bone_menu=if self.rest && !l.locked && !l.geometry && l.visible {match hit {Some(Pick::Bone(id))=>Some((target.0,target.1,target.2,id)),_=>None}}else{None};
         }
-        if let Some((a,b,c,id))=self.fx_menu.filter(|&(a,b,c,id)| (a,b,c)==(self.scene,self.layer,f) && !l.fx_locked && l.fx(f).items.iter().any(|e|e.joint==id)) {
+        if let Some((a,b,c,id))=self.fx_menu.filter(|&(a,b,c,id)| (a,b,c)== (self.scene,self.layer,f) && !l.fx_hidden && !l.fx_locked && l.fx(f).items.iter().any(|e|e.joint==id)) {
             let mut action=0;let pinned=l.fx(f).pins.contains_key(&id);
             r.context_menu(|ui|{if ui.button("Pin to NURBS").clicked(){action=1;ui.close();}if ui.add_enabled(pinned,egui::Button::new("Unpin")).clicked(){action=2;ui.close();}});
             if action==1 {self.fx_menu=None;self.pin_pick=Some((a,b,c,id));self.playing=None;self.status="Click a visible unlocked NURBS. Escape cancels.".into();return}
@@ -426,7 +435,7 @@ impl Editor {
         let (Some(d),Some(m),Some(pick))=(&self.drag,pointer,self.pick) else{return};
         let dest=world(m);let delta=dest-d.at;
         if l.locked && !matches!(pick,Pick::Fx(_)){return}
-        if l.fx_locked && matches!(pick,Pick::Fx(_)){return}
+        if (l.fx_hidden || l.fx_locked) && matches!(pick,Pick::Fx(_)){return}
         if let Some((_,nodes))=&d.duplicate {
             let mut k=d.key.clone();
             for b in &mut k.rig.bones {if nodes.contains(&b.parent){b.head=b.head+delta;}if nodes.contains(&b.child){b.tail=b.tail+delta;}}

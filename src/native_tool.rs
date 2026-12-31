@@ -62,7 +62,7 @@ impl Editor {
         if !l.geometry || l.locked {return Err("Cancel and unlock the geometry layer.")}
         let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
         let Some((_,k))=l.keys.range_mut(..=self.frame).next_back() else{return Err("Missing geometry span")};
-        k.curves.push(Curve{id,name:format!("NURBS {id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
+        k.curves.push(Curve{id,name:format!("NURBS_{id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
         Ok(())
     }
 
@@ -104,6 +104,8 @@ impl Editor {
         ui.separator();
         let mut name=c.name.clone();
         if ui.text_edit_singleline(&mut name).changed() && !name.trim().is_empty() && !layers.iter().enumerate().any(|(i,l)|l.keys.values().any(|k|k.curves.iter().any(|v|(i!=self.layer || v.id!=id) && v.name==name))){c.name=name;}
+        let can_key=!layer.locked;
+        let mut forced=Vec::new();
         let mut closed=c.path.is_periodic();
         if ui.checkbox(&mut closed,"Closed").changed() && let Ok(path)=c.path.clone().with_periodic(closed){c.path=path;}
         ui.horizontal(|ui|{
@@ -114,12 +116,12 @@ impl Editor {
                 else {ui.data_mut(|d|d.insert_temp(width_id,c.width));c.width=0.;}
             }
             ui.add_enabled_ui(stroke,|ui|{
-                ui.color_edit_button_srgb(&mut c.stroke);
-                ui.add(DragValue::new(&mut c.width).speed(0.1).range(0.01..=500.).prefix("Width "));
+                let mut probe=c.clone();probe.stroke=probe.stroke.map(|v|255-v);let state=style_state(layer,self.frame,c,&mut probe);let r=ui_scenic::motion::property_widget(ui,state,|ui|ui.color_edit_button_srgb(&mut c.stroke));if ui_scenic::motion::set_key_menu(&r,can_key){let mut probe=c.clone();probe.stroke=probe.stroke.map(|v|255-v);forced.extend(property_channels(c,&mut probe));}
+                let mut probe=c.clone();probe.width+=1.;let state=style_state(layer,self.frame,c,&mut probe);let r=ui_scenic::motion::property_widget(ui,state,|ui|ui.add(DragValue::new(&mut c.width).speed(0.1).range(0.01..=500.).prefix("Width ")));if ui_scenic::motion::set_key_menu(&r,can_key){let mut probe=c.clone();probe.width+=1.;forced.extend(property_channels(c,&mut probe));}
             });
             let mut fill=c.fill.is_some();
             if ui.checkbox(&mut fill,"Fill").changed(){c.fill=fill.then_some([100,180,165]);}
-            if let Some(f)=&mut c.fill {ui.color_edit_button_srgb(f);}
+            let mut probe=c.clone();probe.fill=probe.fill.map(|rgb|rgb.map(|v|255-v));let state=style_state(layer,self.frame,c,&mut probe);if let Some(f)=&mut c.fill {let r=ui_scenic::motion::property_widget(ui,state,|ui|ui.color_edit_button_srgb(f));if ui_scenic::motion::set_key_menu(&r,can_key){let mut probe=c.clone();probe.fill=probe.fill.map(|rgb|rgb.map(|v|255-v));forced.extend(property_channels(c,&mut probe));}}
         });
         if !closed && c.width>0. {
             let mut cap=k.stroke_caps.get(&id).copied().unwrap_or_default();let before=cap;
@@ -129,7 +131,7 @@ impl Editor {
             });
             if cap!=before{k.stroke_caps.insert(id,cap);}
         }
-        ui.add(egui::Slider::new(&mut c.opacity,0.0..=1.).text("Opacity"));
+        let mut probe=c.clone();probe.opacity=if c.opacity>0.5{0.}else{1.};let state=style_state(layer,self.frame,c,&mut probe);let r=ui_scenic::motion::property_widget(ui,state,|ui|ui.add(egui::Slider::new(&mut c.opacity,0.0..=1.).text("Opacity")));if ui_scenic::motion::set_key_menu(&r,can_key){let mut probe=c.clone();probe.opacity=if c.opacity>0.5{0.}else{1.};forced.extend(property_channels(c,&mut probe));}
         ui.horizontal(|ui|{
             ui.add(DragValue::new(&mut n.parameter).range(0.001..=0.999).speed(0.002).prefix("u "));
             if ui.button("Insert CV").clicked() && let Ok(path)=c.path.insert_vertex(n.parameter){c.path=path;n.cv=None;}
@@ -254,11 +256,13 @@ impl Editor {
         if binding!=c.bind {for v in &mut k.curves {if n.ids.contains(&v.id){let mut next=binding.clone(); if v.id!=id {if let Some(b)=&mut next {b.manual.clear();b.manual_source=None;}} v.bind=next;}}}
         if ui.button("Delete selected curves").clicked(){k.curves.retain(|v|!n.ids.contains(&v.id));k.stroke_caps.retain(|id,_|!n.ids.contains(id));n.ids.clear();n.cv=None;}
         if k!=old {layers[self.layer].keys.insert(self.frame,k);}
+        for (name,value) in forced {kinetic_core::motion::set_property_key(layers[self.layer].scalar_channels.entry(name).or_default(),self.frame,value,false);}
     }
     pub(super) fn native_stage(&mut self,curve_hit:&mut Option<(usize,u64)>,ui:&mut Ui,r:&egui::Response,p:&egui::Painter,z:f32,screen:impl Fn(V)->Pos2,world:impl Fn(Pos2)->V) {
         let n=&mut self.native;
         let owner=(self.scene,self.layer,self.frame);
         if n.owner!=Some(owner){*n=Native{owner:Some(owner),..Default::default()};}
+        let protected=self.doc.scenes[self.scene].protected(self.frame as f32);
         let layers=&mut self.doc.scenes[self.scene].layers;
         let f=self.frame;
         let mouse=if r.drag_started(){ui.input(|i|i.pointer.press_origin())}else{r.interact_pointer_pos().or_else(||r.hover_pos())};
@@ -312,7 +316,7 @@ impl Editor {
                     if active {pick=Some(c.id);}
                     if select_curve {*curve_hit=Some((i,c.id));}
                 }
-                if !owned {let cap=if path.is_periodic(){kc::StrokeCap::Round}else{layers[i].keys.range(..=f).next_back().and_then(|(_,k)|k.stroke_caps.get(&c.id)).copied().unwrap_or_default()};if let Err(e)=paint(p,pts,c,path,z,screen(V::new(0.,0.)),selected,cap,egui::Id::new(("cn_curve",self.scene,i,c.id))){self.status=e;}}
+                if !owned {let cap=if path.is_periodic(){kc::StrokeCap::Round}else{layers[i].keys.range(..=f).next_back().and_then(|(_,k)|k.stroke_caps.get(&c.id)).copied().unwrap_or_default()};if let Err(e)=paint(p,pts,c,path,z,screen(V::new(0.,0.)),selected,cap,egui::Id::unique(("cn_curve",self.scene,i,c.id))){self.status=e;}}
                 else if selected && n.edit {p.add(egui::Shape::line(pts,Stroke::new(1.,T.selection)));}
                 // AC bone_tool::draw_selected_weights: inspect the bound geometry from the bone layer.
                 if self.rest && let Some(b)=&c.bind && b.layer==self.layer && let Some(rig_layer)=layers.get(b.layer) {
@@ -361,7 +365,7 @@ impl Editor {
                     }
                 }
         }
-        if pin_mode{return}
+        if protected || pin_mode{return}
         if curve_hit.is_some_and(|(i,_)|i!=self.layer) {return}
         if r.clicked() && !n.build && !n.edit && !n.bind_mode && !self.draw && pick.is_none()
             && layers[self.layer].geometry && let Some(index)=sdf_hit {
@@ -434,7 +438,7 @@ impl Editor {
                 p.add(egui::Shape::line(sample(&path).into_iter().map(&screen).collect(),Stroke::new(2.,C::WHITE)));
                 if finish {
                     let id=l.keys.values().flat_map(|k|k.curves.iter().map(|c|c.id)).max().unwrap_or(0).max(reserved)+1;
-                    k.curves.push(Curve{id,name:format!("NURBS {id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
+                    k.curves.push(Curve{id,name:format!("NURBS_{id}"),path,stroke:[255;3],width:5.,fill:None,opacity:1.,bind:l.bone_track.map(|layer|Bind{layer,..Default::default()})});
                     n.ids=vec![id];n.edit=true;
                 }
             }
@@ -498,4 +502,17 @@ impl Editor {
         }
         if old!=k {l.keys.insert(f,k);ui.ctx().request_repaint();}
     }
+}
+
+fn property_channels(curve:&Curve,probe:&mut Curve)->Vec<(String,f32)> {
+    let mut base=curve.clone();
+    let mut values=std::collections::BTreeMap::new();
+    base.visit_channels(|name,v|{values.insert(name.to_string(),*v);});
+    let mut result=Vec::new();
+    probe.visit_channels(|name,v|{if let Some(&value)=values.get(&name.to_string()) {if value!=*v {result.push((format!("curve/{}/{name}",curve.id),value));}}});
+    result
+}
+
+fn style_state(layer:&kc::Layer,frame:u32,curve:&Curve,probe:&mut Curve)->ui_scenic::motion::PropertyState {
+    property_channels(curve,probe).iter().filter_map(|(name,_)|layer.scalar_channels.get(name)).map(|c|ui_scenic::motion::PropertyState::from_times(true,frame as f32,c.keys.times().map(|t|t.get()))).max().unwrap_or_default()
 }

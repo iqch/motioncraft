@@ -46,20 +46,20 @@ impl Editor {
         });
     }
     pub(super) fn properties(&mut self,ui:&mut Ui){
-        self.capture_properties(ui);
+        let frozen=self.doc.scenes[self.scene].protected(self.frame as f32);
+        if !frozen{self.capture_properties(ui);}
         let s=&mut self.doc.scenes[self.scene];
         section(ui,"tool",Section::Rule,if self.native.build{"Build NURBS"}else if self.native.edit{"Edit NURBS"}else if self.draw{"Bone tool"}else{"Selection tool"},None,|ui|{
             if self.draw {ui.small("Click to add joints. Right click to finish.");}
         });
-        let last=s.layers.iter().flat_map(|l|l.keys.keys().chain(l.controls.keys()).chain(l.scalar_channels.values().flat_map(|c|c.keys.keys()))).copied().max().unwrap_or(1);
-        if self.pick.is_none(){
+        if self.pick.is_none() || frozen{
             section(ui,"scene",Section::Band,"Document",None,|ui|{
                 row(ui,"Scene",|ui|{ui.text_edit_singleline(&mut s.name);});
                 row(ui,"Size",|ui|{
                     ui.add(crate::numeric_drag::DragValue::new(&mut self.doc.width).range(1..=32768).prefix("W "));
                     ui.add(crate::numeric_drag::DragValue::new(&mut self.doc.height).range(1..=32768).prefix("H "));
                 });
-                row(ui,"Length",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut s.frames).range(last..=100000).suffix(" fr"));});
+                row(ui,"Length",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut s.frames).range(1..=100000).suffix(" fr"));});
                 self.frame=self.frame.min(s.frames);
             });
         }
@@ -69,25 +69,27 @@ impl Editor {
             layer.keys.values().flat_map(move |key| key.rig.bones.iter().filter(move |b| Some(b.id) != selected).map(|b| b.display_name()))
         }).collect();
         let l=&mut s.layers[self.layer];
-        let title=format!("{} ({})",l.name,if l.sdf.is_some(){"SDF"}else if l.geometry{"Geometry"}else{"Bone layer"});
+        let title=format!("Layer : {} ({})",l.name,if self.fx{"Effectors"}else if l.sdf.is_some(){"SDF"}else if l.geometry{"Geometry"}else{"Bone layer"});
         section(ui,"layer",Section::Rule,&title,None,|ui|{
-            row(ui,"Name",|ui|{ui.text_edit_singleline(&mut l.name);});
-            row(ui,"Layer colour",|ui|{
+            ui.horizontal(|ui|{
+                ui.spacing_mut().item_spacing.x=3.;
+                let w=(ui.available_width()-142.).max(52.);
+                ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(w)).on_hover_text("Layer name");
                 let layer_colour=if self.fx{&mut l.fx_header_color}else{&mut l.header_color};
                 let mut tint=layer_colour.unwrap_or([128,128,128]);
                 if ui.color_edit_button_srgb(&mut tint).changed(){*layer_colour=Some(tint);}
-                if ui.add_enabled(layer_colour.is_some(),egui::Button::new("Reset")).clicked(){*layer_colour=None;}
-            });
-            row(ui,"Layer controls",|ui|{
                 let renderable=if self.fx{l.fx_renderable}else{l.renders()};
                 if ui.selectable_label(renderable,"R").on_hover_text("Renderable").clicked(){
                     if self.fx{l.fx_renderable=!renderable;}else{l.renderable=Some(!renderable);}
                 }
-                if !self.fx && icon_button(ui,"Layer visibility",Some(l.visible),if l.visible{Icon::Eye}else{Icon::EyeOff}).clicked(){l.visible=!l.visible;}
+                let visible=if self.fx{!l.fx_hidden}else{l.visible};
+                if icon_button(ui,"Layer visibility",Some(visible),if visible{Icon::Eye}else{Icon::EyeOff}).clicked(){
+                    if self.fx{l.fx_hidden=visible;}else{l.visible=!visible;}
+                }
                 let locked=if self.fx{l.fx_locked}else{l.locked};
                 if icon_button(ui,"Layer lock",Some(locked),if locked{Icon::Lock}else{Icon::Unlock}).clicked(){
                     if self.fx{l.fx_locked=!locked;}else{l.locked=!locked;}
-                    self.drag=None;self.timeline_drag=None;
+                    self.drag=None;
                 }
             });
             if l.geometry && l.sdf.is_none() {
@@ -100,6 +102,7 @@ impl Editor {
                     row(ui,"Gravity strength",|ui|{ui.add(crate::numeric_drag::DragValue::new(&mut l.gravity.strength).range(0.0..=100.).speed(0.01));});});
             }
         });
+        if frozen || s.regions.iter().any(|b|b.locked && b.contains(self.frame as f32)){ui.disable();}
         if l.sdf.is_some(){self.sdf_properties(ui);return}
         if l.geometry {if l.locked || !l.visible {ui.label("Show and unlock geometry to edit.");}else{self.native_properties(ui);}return}
         if l.locked && (!self.fx || l.fx_locked) {ui.label("Layer locked");return}
@@ -107,6 +110,10 @@ impl Editor {
         let f=self.frame;
         let bone_frame=l.edit_frame(f,self.rest);
         let old=l.key(bone_frame);let prev=l.fx(f);
+        // An absent target must never fall back to the joint with the same ID.
+        if let Some(Pick::Fx(j))=self.pick && !prev.items.iter().any(|e|e.joint==j) {
+            self.pick=None;
+        }
         let mut key=old.clone();let mut controls=prev.clone();
         if ui.add_enabled(!l.locked && !l.fx_locked,egui::Button::new("Reset pose and targets")).clicked(){
             key.pose=Default::default();
@@ -166,24 +173,31 @@ impl Editor {
         let joint=match self.pick{Some(Pick::Joint(j)|Pick::Fx(j))=>Some(j),_=>bone.map(|b|b.child)};
         if let Some(j)=joint && let Some(pos)=point(j) {
             let name=arm.joint_name(j);
-            let title=if controls.items.iter().any(|e|e.joint==j){format!("{name} (Effector)")}else{format!("{name} (Joint)")};
+            let title=if self.pick==Some(Pick::Fx(j)){format!("Effector ({name})")}else{format!("{name} (Joint)")};
             section(ui,"joint",Section::Band,&title,None,|ui|{
             ui.add_enabled_ui(!l.fx_locked,|ui|{
             if let Some(i)=controls.items.iter().position(|v|v.joint==j){
                 let e=&mut controls.items[i];
+                let mut forced=Vec::new();
+                let can_key=!self.rest && !l.fx_locked;
+                let menu=|r:egui::Response|ui_scenic::motion::set_key_menu(&r,can_key);
+                let state=|name:&str|l.scalar_channels.get(&format!("effector/{j}/{name}")).map(|c|ui_scenic::motion::PropertyState::from_times(true,f as f32,c.keys.times().map(|t|t.get()))).unwrap_or_default();
                 row(ui,"Tint",|ui|{ui.color_edit_button_srgb(&mut e.color);ui.colored_label(ACCENT,format!("Δ {:.2} px",pos.distance(e.pos)));});
                 row(ui,"Position",|ui|{
-                    ui.add(crate::numeric_drag::DragValue::new(&mut e.pos.x).prefix("X "));
-                    ui.add(crate::numeric_drag::DragValue::new(&mut e.pos.y).prefix("Y "));
+                    if menu(ui_scenic::motion::property_widget(ui,state("X"),|ui|ui.add(crate::numeric_drag::DragValue::new(&mut e.pos.x).prefix("X ")))) {forced.push(("X",e.pos.x,false));}
+                    if menu(ui_scenic::motion::property_widget(ui,state("Y"),|ui|ui.add(crate::numeric_drag::DragValue::new(&mut e.pos.y).prefix("Y ")))) {forced.push(("Y",e.pos.y,false));}
                 });
-                row(ui,"Rotation",|ui|degrees(ui,"",&mut e.rotation));
-                ui.checkbox(&mut e.orient,"Drive joint rotation");
-                row(ui,"Scale",|ui|{let mut pct=e.scale*100.;if ui.add(crate::numeric_drag::DragValue::new(&mut pct).range(20.0..=800.).suffix(" %")).changed(){e.scale=pct/100.;}});
-                ui.add(egui::Slider::new(&mut e.strength,0.0..=1.).text("Strength"));
-                if ui.button("Remove effector").clicked(){controls.items.remove(i);self.pick=Some(Pick::Joint(j));}
+                row(ui,"Rotation",|ui|{let mut deg=e.rotation.to_degrees();let r=ui_scenic::motion::property_widget(ui,state("rotation"),|ui|ui.add(crate::numeric_drag::DragValue::new(&mut deg).speed(0.5).suffix("°")));if r.changed(){e.rotation=deg.to_radians();}if menu(r){forced.push(("rotation",e.rotation,false));}});
+                if menu(ui_scenic::motion::property_widget(ui,state("orient"),|ui|ui.checkbox(&mut e.orient,"Drive joint rotation"))){forced.push(("orient",e.orient as u8 as f32,true));}
+                row(ui,"Scale",|ui|{let mut pct=e.scale*100.;let r=ui_scenic::motion::property_widget(ui,state("scale"),|ui|ui.add(crate::numeric_drag::DragValue::new(&mut pct).range(20.0..=800.).suffix(" %")));if r.changed(){e.scale=pct/100.;}if menu(r){forced.push(("scale",e.scale,false));}});
+                if menu(ui_scenic::motion::property_widget(ui,state("strength"),|ui|ui.add(egui::Slider::new(&mut e.strength,0.0..=1.).text("Strength")))){forced.push(("strength",e.strength,false));}
+                for (name,value,discrete) in forced {kinetic_core::motion::set_property_key(l.scalar_channels.entry(format!("effector/{j}/{name}")).or_default(),f,value,discrete);}
+                if ui.button("Remove effector").clicked(){controls.items.remove(i);
+                    self.pick=if l.locked {None}else{Some(Pick::Joint(j))};
+                    self.fx=l.locked;}
             }else if ui.button("+ Effector").clicked(){
                 controls.items.push(Effector{joint:j,pos,strength:1.,scale:1.,rotation:0.,orient:false,color:[255,175,76]});
-                self.pick=Some(Pick::Fx(j));
+                self.pick=Some(Pick::Fx(j));self.fx=true;
             }
             });
             if !l.locked {
@@ -275,7 +289,7 @@ impl Editor {
             }
             });
         }else{ui.label("B — Bone tool. Select a joint to add an effector.");}
-        if l.locked {if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);self.fx=true;}return}
+        if l.locked {if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);}return}
         if self.selected_bones.len()>1 {
             section(ui,"multi_bones",Section::Band,"Selected bones",None,|ui|{
                 ui.label(format!("{} bones",self.selected_bones.len()));
@@ -393,8 +407,8 @@ impl Editor {
                 controls.items.retain(|e|arm.point(e.joint).is_some());self.pick=None;self.selected_bones.clear();self.start=None;
             }
         }
-        if !l.locked && key!=old {l.keys.insert(bone_frame,key);self.fx=false;}
-        if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);self.fx=true;}
+        if !l.locked && key!=old {l.keys.insert(bone_frame,key);}
+        if !l.fx_locked && controls!=prev {l.controls.insert(f,controls);}
     }
 }
 

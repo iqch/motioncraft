@@ -56,6 +56,7 @@ pub struct Layer {
     #[serde(default)] pub gravity:stable_ik::Gravity,
     #[serde(default)]
     pub fx_locked:bool,
+    #[serde(default)] pub fx_hidden:bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub renderable:Option<bool>,
     #[serde(default)]
@@ -64,13 +65,55 @@ pub struct Layer {
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub scalar_channels:BTreeMap<String,motion::ScalarCurve>,
 }
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
-pub struct Scene {pub name:String,pub frames:u32,pub layers:Vec<Layer>}
+pub struct TimingRegion {
+    #[serde(default)] pub hidden:bool,
+    pub name:String,pub color:[u8;3],pub start:Option<u32>,pub end:Option<u32>,pub locked:bool,
+}
+impl TimingRegion {
+    pub fn contains(&self,t:f32)->bool{
+        self.start.is_none_or(|a|t>=a as f32) && self.end.is_none_or(|b|t<=b as f32)
+    }
+}
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
-pub struct Document {pub version:u32,pub width:u32,pub height:u32,pub fps:u32,pub scenes:Vec<Scene>}
+pub struct Scene {#[serde(default)] pub regions:Vec<TimingRegion>,pub name:String,pub frames:u32,pub layers:Vec<Layer>}
+#[derive(Clone,PartialEq,Serialize,Deserialize)]
+pub struct Document {pub version:u32,pub width:u32,pub height:u32,pub fps:f64,pub scenes:Vec<Scene>}
 impl Default for Document {
-    fn default()->Self {Self{version:1,width:1920,height:1080,fps:24,scenes:vec![Scene::new(1)]}}
+    fn default()->Self {Self{version:1,width:1920,height:1080,fps:24.0,scenes:vec![Scene::new(1)]}}
 }
 impl Scene {
+    pub fn protected(&self,t:f32)->bool{self.regions.iter().any(|b|b.locked && b.contains(t))}
+    pub fn guard_edit(&mut self,old:&Self,frame:u32){
+        if !old.regions.iter().any(|b|b.locked){return}
+        if old.protected(frame as f32){
+            if self.layers.len()!=old.layers.len(){self.layers.clone_from(&old.layers);return}
+            for (layer,prior) in self.layers.iter_mut().zip(&old.layers){
+                if layer==prior{continue}
+                let mut restored=prior.clone();
+                restored.name.clone_from(&layer.name);
+                restored.header_color=layer.header_color;
+                restored.fx_header_color=layer.fx_header_color;
+                restored.visible=layer.visible;
+                restored.fx_hidden=layer.fx_hidden;
+                restored.locked=layer.locked;
+                restored.fx_locked=layer.fx_locked;
+                restored.renderable=layer.renderable;
+                restored.fx_renderable=layer.fx_renderable;
+                restored.delta_mush=layer.delta_mush;
+                restored.gate=layer.gate;
+                restored.gravity=layer.gravity;
+                *layer=restored;
+            }
+            return
+        }
+        for (layer,prior) in self.layers.iter_mut().zip(&old.layers){
+            if layer==prior{continue}
+            let changes_locked=|a:&Layer,b:&Layer|a.scalar_channels.iter().any(|(name,c)|c.keys.iter().any(|(t,k)|
+                old.protected(t.get()) && b.scalar_channels.get(name).and_then(|other|other.keys.get(t))!=Some(k)));
+            if changes_locked(layer,prior)||changes_locked(prior,layer){*layer=prior.clone();}
+        }
+    }
+
     /// Names are reserved across all keys of the scene, including hidden layers.
     /// Repeated instances of the same layer-local bone ID are not duplicates.
     pub fn unique_bone_names(&mut self) -> bool {
@@ -231,11 +274,11 @@ impl Scene {
         }
     }
 
-    pub fn new(n:usize)->Self {Self{name:format!("Scene {n}"),frames:120,layers:vec![Layer::new(true)]}}
+    pub fn new(n:usize)->Self {Self{name:format!("Scene_{n}"),frames:120,regions:vec![],layers:vec![Layer::new(true)]}}
 }
 impl Document {
     pub fn valid(&self)->bool {
-        self.version==1 && (1..=240).contains(&self.fps) && (1..=32768).contains(&self.width)
+        self.version==1 && (1.0..=240.0).contains(&self.fps) && (1..=32768).contains(&self.width)
         && (1..=32768).contains(&self.height) && !self.scenes.is_empty() && self.scenes.iter().all(|s|{
             (1..=100000).contains(&s.frames) && s.exclusive_tracks() && !s.layers.is_empty() && s.layers.iter().all(|l|{
                 l.sdf.as_ref().is_none_or(|field| {
@@ -246,7 +289,7 @@ impl Document {
                     && field.members.iter().all(|m|refs.insert((m.layer,m.curve)) && (-16.0..=16.).contains(&m.weight)
                         && s.layers.get(m.layer).is_some_and(|v|v.geometry && v.sdf.is_none()))
                 }) && l.keys.first_key_value().map(|v|*v.0)==Some(1) && l.controls.first_key_value().map(|v|*v.0)==Some(1)
-                && l.keys.keys().chain(l.controls.keys()).all(|&f|f<=s.frames)
+                && l.keys.keys().chain(l.controls.keys()).all(|&f|f>=1)
                 && l.controls.values().all(|c|{
                     let mut seen=HashSet::new();
                     c.items.iter().all(|e|seen.insert(e.joint) && e.pos.is_finite() && e.scale>0. && (0.0..=1.).contains(&e.strength))
@@ -288,7 +331,7 @@ fn tint(a:[u8;3],b:[u8;3],t:f32)->[u8;3] {std::array::from_fn(|i|mix(a[i] as f32
 impl Layer {
     pub fn renders(&self)->bool {self.renderable.unwrap_or(self.geometry)}
     pub fn new(geometry:bool)->Self {
-        Self{children_collapsed:false,header_color:None,fx_header_color:None,sdf:None,bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,renderable:Some(geometry),fx_renderable:false,gate:5.,muted_bone_springs:Default::default(),gravity:Default::default(),
+        Self{children_collapsed:false,header_color:None,fx_header_color:None,sdf:None,bone_track:None,delta_mush:true,name:if geometry{"Geometry"}else{"Bones"}.into(),geometry,visible:true,locked:false,fx_locked:false,fx_hidden:false,renderable:Some(geometry),fx_renderable:false,gate:5.,muted_bone_springs:Default::default(),gravity:Default::default(),
             scalar_channels:BTreeMap::new(),keys:BTreeMap::from([(1,Key::default())]),controls:BTreeMap::from([(1,Controls::default())])}
     }
     pub fn next_id(&self)->u64 {
@@ -392,9 +435,9 @@ impl Playback {
             targets:self.targets.clone(),gate:l.gate});
     }
 
-    pub fn sample(&mut self,l:&Layer,f:u32)->(&Armature,&Pose) {self.sample_at_fps(l,f,24)}
-    pub fn sample_at_fps(&mut self,l:&Layer,f:u32,fps:u32)->(&Armature,&Pose) {self.sample_resolved(l,f,fps,&BTreeMap::new())}
-    pub fn sample_resolved(&mut self,l:&Layer,f:u32,fps:u32,positions:&BTreeMap<u64,(Vec2,f32)>)->(&Armature,&Pose) {
+    pub fn sample(&mut self,l:&Layer,f:u32)->(&Armature,&Pose) {self.sample_at_fps(l,f,24.0)}
+    pub fn sample_at_fps(&mut self,l:&Layer,f:u32,fps:f64)->(&Armature,&Pose) {self.sample_resolved(l,f,fps,&BTreeMap::new())}
+    pub fn sample_resolved(&mut self,l:&Layer,f:u32,fps:f64,positions:&BTreeMap<u64,(Vec2,f32)>)->(&Armature,&Pose) {
         if self.frame>f {*self=Self::default();}
         while self.frame<f {
             self.frame+=1;
@@ -467,6 +510,15 @@ impl Controls {
 pub fn enum_channel(name:&str)->bool {name.ends_with("/anchor_a_bone") || name.ends_with("/anchor_b_bone")}
 pub fn discrete_channel(name:&str)->bool {enum_channel(name) || name.ends_with("enabled") || name.ends_with("/orient")}
 impl Layer {
+    pub fn record_change(&mut self,_old:&Layer,f:u32,name:String,value:f32) {
+        if !value.is_finite(){return}
+        let discrete=discrete_channel(&name);
+        let curve=self.scalar_channels.entry(name).or_default();
+        curve.discrete=discrete;
+        let k=curve.keys.entry(f).or_insert_with(||{let mut k=motion::ScalarKey::new(value);k.interpolation=motion::Interpolation::Bezier;k});
+        k.value=value;
+        if discrete {k.interpolation=motion::Interpolation::Hold;curve.post=motion::PostExtrapolation::Hold;}
+    }
     pub fn capture_channel_edits(&mut self,old:&Layer,f:u32) {
         for fx in [false,true] {
             let changed=if fx {self.controls.get(&f)!=old.controls.get(&f)}else{self.keys.get(&f)!=old.keys.get(&f)};
@@ -477,44 +529,14 @@ impl Layer {
             for (name,value) in authored {
                 let Some(&prior)=previous.get(&name) else{continue};
                 if value==prior || !value.is_finite(){continue}
-                let discrete=discrete_channel(&name);
-                let curve=self.scalar_channels.entry(name.clone()).or_insert_with(||{
-                    let mut c=motion::ScalarCurve::default();c.discrete=discrete;
-                    let frames:Vec<u32>=if fx {old.controls.keys().copied().collect()}else{old.keys.keys().copied().collect()};
-                    for frame in frames {let vals=if fx {old.fx(frame).channel_values()}else{old.key(frame).channel_values()};if let Some(&v)=vals.get(&name){let mut k=motion::ScalarKey::new(v);k.interpolation=motion::Interpolation::Hold;c.keys.insert(frame,k);}}
-                    if !discrete {
-                        let parts:Vec<_>=name.split('/').collect();
-                        let legacy_name=if parts[0]=="curve" {"Geometry"}else{parts.last().copied().unwrap_or("")};
-                        let legacy_id=parts.get(1).copied().unwrap_or("");
-                        let legacy_address=format!("{legacy_id}/{legacy_name}");
-                        let frames:Vec<_>=c.keys.keys().copied().collect();
-                        // A span with no explicit closing frame can still animate.
-                        if let Some(&last)=frames.last() {
-                            let tween=if fx {old.controls[&last].tween}else{old.keys[&last].tween};
-                            if tween && last<f {c.keys.get_mut(&last).unwrap().interpolation=motion::Interpolation::Linear;}
-                        }
-                        for pair in frames.windows(2) {
-                            let (a,b)=(pair[0],pair[1]);
-                            let (tween,base,specific)=if fx {let k=&old.controls[&a];(k.tween,k.motion,k.motion_channels.get(&legacy_address).copied())}else{let k=&old.keys[&a];(k.tween,k.motion,k.motion_channels.get(&legacy_address).copied())};
-                            let supported=fx || parts[0]=="bone" || parts[0]=="curve" || (parts[0]=="pushup" && matches!(legacy_name,"along"|"normal"|"scale"));
-                            if !tween || !supported {continue}
-                            let dt=(b-a) as f32;let dv=c.keys[&b].value-c.keys[&a].value;
-                            if let Some(m)=specific.or(base) {let [x1,y1,x2,y2]=m.0;let k=c.keys.get_mut(&a).unwrap();k.interpolation=motion::Interpolation::Bezier;k.outgoing=[dt*x1,dv*y1];c.keys.get_mut(&b).unwrap().incoming=[dt*(x2-1.),dv*(y2-1.)];}
-                            else {c.keys.get_mut(&a).unwrap().interpolation=motion::Interpolation::Linear;}
-                        }
-                    }
-                    c
-                });
-                curve.discrete=discrete;
-                let k=curve.keys.entry(f).or_insert_with(||{let mut k=motion::ScalarKey::new(value);k.interpolation=motion::Interpolation::Bezier;k});k.value=value;
-                if discrete {k.interpolation=motion::Interpolation::Hold;curve.post=motion::PostExtrapolation::Hold;}
+                self.record_change(old,f,name,value);
             }
         }
     }
 }
 
 impl Layer {
-    // Stage and inspector edit evaluated copies. Only Timeline owns frame boundaries.
+    // Stage and inspector edit evaluated copies. Keep imported structural boundaries intact.
     pub fn finish_user_edit(&mut self, old:&Layer, f:u32, rest:bool) {
         if self.geometry!=old.geometry {return}
         let key_changed=self.keys.get(&f)!=old.keys.get(&f);

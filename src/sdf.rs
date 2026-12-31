@@ -67,7 +67,7 @@ impl Editor {
         layers.push(layer);
         self.reset_selection();
         self.fx=false;
-        self.row_offset=usize::MAX;
+        self.reveal_layer=true;
         self.status="SDF Meta · edit sources in Properties".into();
     }
     pub(super) fn sdf_properties(&mut self,ui:&mut Ui){

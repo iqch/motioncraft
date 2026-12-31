@@ -2,7 +2,7 @@
 use super::*;
 use egui::Color32;
 #[derive(Clone,Copy,PartialEq)]
-pub enum Icon {Nurbs,NurbsEdit,Select,Bone,Zoom,First,Last,Prev,Next,Play,Pause,Loop,Eye,EyeOff,Lock,Unlock,Plus,Trash,InsertKeyframe,ChevronDown,ChevronRight,Layer,Pose,Sdf}
+pub enum Icon {Nurbs,NurbsEdit,Select,Bone,Zoom,Eye,EyeOff,Lock,Unlock,Pose,Sdf}
 fn filename(icon: Icon) -> &'static str {
     match icon {
         Icon::Nurbs => "nurbs.svg",
@@ -10,23 +10,10 @@ fn filename(icon: Icon) -> &'static str {
         Icon::Select => "mouse-pointer-2.svg",
         Icon::Bone => "anicraft-bone.svg",
         Icon::Zoom => "zoom-in.svg",
-        Icon::First => "chevrons-left.svg",
-        Icon::Last => "chevrons-right.svg",
-        Icon::Prev => "chevron-right.svg",
-        Icon::Next => "chevron-right.svg",
-        Icon::Play => "play.svg",
-        Icon::Pause => "pause.svg",
-        Icon::Loop => "rotate-cw.svg",
         Icon::Eye => "eye.svg",
         Icon::EyeOff => "eye-off.svg",
         Icon::Lock => "lock.svg",
         Icon::Unlock => "lock-open.svg",
-        Icon::Plus => "plus.svg",
-        Icon::Trash => "trash.svg",
-        Icon::InsertKeyframe => "anicraft-insert-keyframe.svg",
-        Icon::ChevronDown => "chevron-down.svg",
-        Icon::ChevronRight => "chevron-right.svg",
-        Icon::Layer => "anicraft-layer.svg",
         Icon::Pose => "puppet.svg",
         Icon::Sdf => "sdf.svg",
     }
@@ -47,7 +34,7 @@ fn icon_root() -> std::path::PathBuf {
 
 pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let path = icon_root().join(filename(icon));
-    let id = egui::Id::new(("disk-svg-icon", &path));
+    let id = egui::Id::unique(("disk-svg-icon", &path));
     let cached = p.ctx().data_mut(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
     let texture = match cached {
         Some(value) => value,
@@ -63,9 +50,7 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         }
     };
     if let Some(texture) = texture {
-        let uv = if icon == Icon::Prev {
-            Rect { min: pos2(1., 0.), max: pos2(0., 1.) }
-        } else { Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)) };
+        let uv=Rect::from_min_max(pos2(0.,0.),pos2(1.,1.));
         p.image(texture.id(), rect, uv, color);
     } else {
         p.text(rect.center(), egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(rect.height() * 0.7), color);

@@ -6,7 +6,7 @@ use crate::{Armature,Vec2};
 use std::sync::Arc;
 // The caller owns playback and the thread-local binding cache. Workers only
 // read immutable rig snapshots. Indexed collection preserves painter order.
-pub fn frame_paths(layers:&[crate::Layer],cache:&mut [crate::Playback],frame:u32,fps:u32,rest:bool,export:bool)->Vec<(usize,Curve,NurbsPath)>{
+pub fn frame_paths(layers:&[crate::Layer],cache:&mut [crate::Playback],frame:u32,fps:f64,rest:bool,export:bool)->Vec<(usize,Curve,NurbsPath)>{
     use rayon::prelude::*;
     if !rest {advance_pins(layers,cache,frame,fps);}
     let mut jobs=Vec::new();
@@ -41,11 +41,11 @@ pub fn frame_paths(layers:&[crate::Layer],cache:&mut [crate::Playback],frame:u32
 
 
 /// Advance dependent rigs in source-first order, once per frame.
-pub fn advance_pins(layers:&[crate::Layer],cache:&mut [crate::Playback],frame:u32,fps:u32){
+pub fn advance_pins(layers:&[crate::Layer],cache:&mut [crate::Playback],frame:u32,fps:f64){
     if !layers.iter().any(|l|l.controls.values().any(|c|!c.pins.is_empty())){return}
     if cache.iter().any(|c|c.frame>frame){for c in cache.iter_mut(){*c=Default::default();}}
     let start=cache.iter().zip(layers).filter(|(_,l)|!l.geometry).map(|(c,_)|c.frame).min().unwrap_or(frame);
-    fn visit(i:usize,layers:&[crate::Layer],cache:&mut [crate::Playback],f:u32,fps:u32,state:&mut [u8])->bool{
+    fn visit(i:usize,layers:&[crate::Layer],cache:&mut [crate::Playback],f:u32,fps:f64,state:&mut [u8])->bool{
         if state[i]==1{return false} if state[i]==2{return true}
         state[i]=1;
         let mut positions=std::collections::BTreeMap::new();
